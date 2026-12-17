@@ -1,6 +1,6 @@
 #include "platform/android_hitch.h"
 #include "platform/android_power25.h"
-#include "platform/android_framegen26.h"
+
 #if defined(__ANDROID__)
 #include <jni.h>
 #include "d3d8_present.h"
@@ -212,24 +212,52 @@ void defjam_android_present_observed(uint64_t present_ns,int accepted) {
     defjam_power25_present((uint64_t)t.tv_sec*1000000000ull+t.tv_nsec,combat,defjam_sched_limit(combat));
     defjam_monitor_frame((uint64_t)t.tv_sec*1000000000ull+t.tv_nsec,combat,defjam_sched_limit(combat),present_ns);
 }
-/* Under FG these are real source frames, not generated WSI presents. */
-void defjam_android_frame_source26(void) {
-    /* Keep real-frame CPU/p95/cadence accounting continuous. No generated
-     * output is sent to these counters; present_ns=0 means no source WSI call. */
-    defjam_android_present_observed(0,1);
+// Only the render thread records output. Keep simulation and power telemetry at source rate.
+extern int netplay_active(void);
+static _Atomic int pose_enabled, pose_millihz, pose_blocked, pose_output;
+void dj_pose_enable(int on) { atomic_store(&pose_enabled,on); }
+static int pose_requested(void) {
+    return atomic_load(&pose_enabled) && !atomic_load(&pose_blocked)
+        && defjam_android_combat_active() && !netplay_active();
 }
-JNIEXPORT void JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerDisplay25(JNIEnv *env,jclass cls,jint req,jint milli,jint mode,jint sustained){(void)env;(void)cls;defjam_power25_display_observed(req,milli,mode,sustained);if(defjam_framegen26_ui())fprintf(stderr,"[FG26-DISPLAY] requested_hz=%d observed_hz=%.3f observed_mode=%d sustained=%d; mode observation is not a physical frame count\n",req,milli/1000.,mode,sustained);}
-JNIEXPORT jint JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerState25(JNIEnv *env,jclass cls){(void)env;(void)cls;int base=defjam_power25_ui(),fg=defjam_framegen26_ui();return fg?(fg|(base&1)):base;}
+int dj_pose_allowed(void) {
+    int limit=atomic_load(&s_frame_limit);
+    return pose_requested() && atomic_load(&pose_millihz)>=119000
+        && defjam_sched_limit(1)==60 && (limit<0 || limit==60);
+}
+void dj_pose_present(int middle) {
+    static uint64_t start;
+    static unsigned frames,extra;
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts))return;
+    uint64_t now=(uint64_t)ts.tv_sec*1000000000ull+ts.tv_nsec;
+    if(!start || now-start>1000000000ull){
+        start=now;frames=extra=0;atomic_store(&pose_output,0);return;
+    }
+    ++frames;extra+=middle!=0;
+    if(now-start>=400000000ull){
+        atomic_store(&pose_output,extra?(int)(frames*1000000000000ull/(now-start)):0);
+        frames=extra=0;start=now;
+    }
+}
+JNIEXPORT void JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerDisplay25(JNIEnv *env,jclass cls,jint req,jint milli,jint mode,jint sustained){
+    (void)env;(void)cls;atomic_store(&pose_millihz,milli);
+    defjam_power25_display_observed(req,milli,mode,sustained);
+}
+JNIEXPORT jint JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerState25(JNIEnv *env,jclass cls){
+    (void)env;(void)cls;int base=defjam_power25_ui();
+    return pose_requested()?((1<<20)|(1<<21)|2|(120<<8)|(base&1)):base;
+}
 JNIEXPORT jfloatArray JNICALL
 Java_org_defjamffny_android_DefJamActivity_nativeFrameStats(JNIEnv *env,jclass cls) {
-    (void)cls;float values[10];defjam_monitor_hud(values);defjam_framegen26_stats(values+6);
+    (void)cls;float values[10]={0};defjam_monitor_hud(values);values[8]=atomic_load(&pose_output)/1000.f;
     jfloatArray result=(*env)->NewFloatArray(env,10);
     if(result)(*env)->SetFloatArrayRegion(env,result,0,10,values);
     return result;
 }
 JNIEXPORT void JNICALL
 Java_org_defjamffny_android_DefJamActivity_nativeMonitorState(JNIEnv *env,jclass cls,jboolean paused,jint thermal) {
-    defjam_framegen26_pause(paused==JNI_TRUE);
+    atomic_store(&pose_blocked,paused==JNI_TRUE || thermal>=3);
     defjam_power25_paused(paused==JNI_TRUE);
     (void)env;(void)cls;defjam_monitor_pause(paused==JNI_TRUE);defjam_monitor_thermal(thermal);
 }

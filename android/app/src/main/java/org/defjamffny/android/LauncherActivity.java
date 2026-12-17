@@ -113,10 +113,17 @@ public final class LauncherActivity extends Activity {
         // launcher start; neither setting is exposed as an editable control.
         prefs().edit().putBoolean("async_render", true)
                 .putBoolean("parallel_vertices", false).commit();
+        prefs().edit().remove("lsfg27_pending").putBoolean("framegen",false).apply();
+        if (state == null && !getIntent().getBooleanExtra("restart_game148",false)
+                && hasStorage() && new File(root(),"game/default.xbe").isFile()) {
+            play();
+            return;
+        }
         showLauncher();
         if(getIntent().getBooleanExtra("restart_game148",false)){
             getIntent().removeExtra("restart_game148");
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->{if(!isFinishing())play();},1200);
+
         }
     }
 
@@ -126,7 +133,7 @@ public final class LauncherActivity extends Activity {
         CrashReport35.collect(this);
         forceLandscape();
         if(hasStorage())OnlineArtInstaller.hideLegacy(this,root());
-        if (driver != null) showLauncher();
+        if (!isFinishing()) showLauncher();
         GitHubUpdates.onLauncherResume(this);
     }
 
@@ -346,7 +353,6 @@ public final class LauncherActivity extends Activity {
 
     private void showLauncher() {
         binding = true;
-        if(hasStorage()&&prefs().getBoolean("lsfg27_pending",false)&&gamePid27()==0)applyLsfgPending27();
         SharedPreferences p = prefs();
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.HORIZONTAL);
@@ -414,15 +420,12 @@ public final class LauncherActivity extends Activity {
 
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
-        right.addView(text("READY TO FIGHT", 25, Color.WHITE, true));
-        right.addView(text(lsfgText27("Configure frame generation for the native game.","Configure a geração de quadros do jogo nativo.","Configura la generación de fotogramas del juego nativo."),11,MUTED,false));
 
         language=spinner("English","Português (Brasil)","Español");
         language.setSelection(UiText.languageIndex());
         LinearLayout general = card("Preferences", "Graphics: original game Options > Graphics.");
         general.addView(row("Language", language));
         addCard(right, general);
-        addFramegenCard29(right);
         LinearLayout languages37=card(lsfgText27("Story subtitles and mods","Legendas da História e mods","Subtítulos de Historia y mods"),lsfgText27("Choose subtitles and translator-made language packs.","Escolha as legendas e pacotes de idioma de tradutores.","Elige subtítulos y paquetes de idioma de traductores."));
         Button manage37=button(lsfgText27("Manage subtitles and mods","Gerenciar legendas e mods","Gestionar subtítulos y mods"),false);
         languages37.addView(manage37);manage37.setOnClickListener(v->{if(!hasStorage()){askForStorage();return;}Subtitles37.show(this,root(),()->gamePid27()==0);});addCard(right,languages37);
@@ -500,6 +503,18 @@ public final class LauncherActivity extends Activity {
         LinearLayout.LayoutParams sr = new LinearLayout.LayoutParams(0, -1, .64f);
         sr.leftMargin = dp(20);
         screen.addView(scroll, sr);
+        // Keep import, mods, driver selection and reports accessible after leaving a game.
+        Button settings = button(lsfgText27("Settings","Configurações","Ajustes"),false);
+        launchActions.addView(settings,new LinearLayout.LayoutParams(-1,dp(44)));
+        scroll.setVisibility(View.GONE);
+        screen.setGravity(Gravity.CENTER);
+        navigation.getLayoutParams().width = dp(310);
+        ((LinearLayout.LayoutParams)navigation.getLayoutParams()).weight = 0;
+        settings.setOnClickListener(v -> {
+            boolean expand = scroll.getVisibility() != View.VISIBLE;
+            scroll.setVisibility(expand ? View.VISIBLE : View.GONE);
+            navigation.setLayoutParams(new LinearLayout.LayoutParams(expand ? 0 : dp(310),-1,expand ? .36f : 0f));
+        });
         setContentView(screen);
 
         binding = false;
@@ -515,12 +530,6 @@ public final class LauncherActivity extends Activity {
     private static String lsfgText27(String en,String pt,String es) {
         return UiText.isPortuguese()?pt:UiText.isSpanish()?es:en;
     }
-    private void addFramegenCard29(LinearLayout parent) {
-        LinearLayout c=card(lsfgText27("Frame generation","Geração de quadros","Generación de cuadros"),"Win-FG v37 / Lossless Scaling");
-        Button open=button(lsfgText27("Configure frame generation","Configurar geração de quadros","Configurar generación de cuadros"),false);
-        c.addView(open);open.setOnClickListener(v->{if(!hasStorage()){askForStorage();return;}startActivity(new Intent(this,FramegenActivity29.class));});addCard(parent,c);
-    }
-
     /** 0=stopped, positive=our game PID, -1=unknown; never target another UID. */
     private int gamePid27() {
         try {
@@ -534,42 +543,6 @@ public final class LauncherActivity extends Activity {
             return 0;
         }catch(RuntimeException unavailable){return -1;}
     }
-    private boolean applyLsfgPending27() {
-        if(!prefs().getBoolean("lsfg27_pending",false))return true;
-        int pid=gamePid27();
-        if(pid>0)return true; // Resume existing match with its original settings; retain pending changes.
-        if(pid<0){lsfgFailure27(lsfgText27("Close the game before applying","Feche o jogo antes de aplicar","Cierra el juego antes de aplicar"));return false;}
-        try {
-            LsfgSettings27.save(root(),new LsfgSettings27.State(prefs().getInt("fg_engine39_pending",0),prefs().getInt("lsfg27_flow",25),prefs().getInt("lsfg30_multiplier",2),prefs().getInt("lsfg30_refresh",60)),prefs().getBoolean("lsfg27_clear_effects",false));
-            if(!prefs().edit().remove("lsfg27_pending").remove("lsfg27_clear_effects").commit())throw new java.io.IOException("Could not confirm launcher preferences");
-            return true;
-        }catch(Exception error){lsfgFailure27(error.getMessage());return false;}
-    }
-    private void showLsfgRestart27(boolean online,boolean playAfter) {
-        new AlertDialog.Builder(this).setTitle(lsfgText27("Restart the game?","Reiniciar o jogo?","¿Reiniciar el juego?"))
-            .setMessage(lsfgText27(
-                "Frame generation settings need a new game session. Restarting ends the current match.",
-                "A geração de quadros precisa de uma nova sessão. Reiniciar encerra a partida atual.",
-                "La generación de fotogramas necesita una nueva sesión. Reiniciar termina la partida actual."))
-            .setPositiveButton(lsfgText27("Restart now","Reiniciar agora","Reiniciar ahora"),(d,w)->{
-                int pid=gamePid27();if(pid<0){lsfgFailure27("Close the game and try again");return;}
-                if(pid>0)android.os.Process.killProcess(pid);
-                waitForLsfgRestart27(online,true,0);
-            }).setNegativeButton(lsfgText27("Later","Depois","Después"),(d,w)->{if(playAfter)launchConfigured27(online);}).show();
-    }
-    private void waitForLsfgRestart27(boolean online,boolean playAfter,int attempts) {
-        if(isFinishing())return;
-        if(gamePid27()==0) {
-            if(applyLsfgPending27()){showLauncher();if(playAfter)play(online);}
-            return;
-        }
-        if(attempts>=30){lsfgFailure27("Close the game and try again");return;}
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->waitForLsfgRestart27(online,playAfter,attempts+1),50);
-    }
-    private void lsfgFailure27(String detail) {
-        Toast.makeText(this,lsfgText27("Could not apply framegen: ","Não foi possível aplicar a geração de quadros: ","No se pudo aplicar la generación: ")+detail,Toast.LENGTH_LONG).show();
-    }
-
     private void bindPersistence() {
         driver.setOnSelectionChanged(this::saveUiPreferences);
         language.setOnSelectionChanged(() -> {
@@ -595,13 +568,9 @@ public final class LauncherActivity extends Activity {
             Toast.makeText(this, UiText.t("default.xbe not found in ") + game, Toast.LENGTH_LONG).show();
             return;
         }
-        if(prefs().getBoolean("lsfg27_pending",false)&&gamePid27()!=0) {
-            showLsfgRestart27(online,true);return;
-        }
         launchConfigured27(online);
     }
     private void launchConfigured27(boolean online) {
-        if(prefs().getBoolean("lsfg27_pending",false)&&!applyLsfgPending27())return;
         saveUiPreferences();
         try {
             saveIni();

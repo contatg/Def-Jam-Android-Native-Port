@@ -17,20 +17,7 @@ cmake_minimum_required(VERSION 3.20)
 
 project(defjam_recomp VERSION 0.10.6 LANGUAGES C CXX)
 
-# DEFJAM_FG34_DEFERRED_BUILD
-if(ANDROID)
-    enable_language(CXX)
-    add_subdirectory("${CMAKE_SOURCE_DIR}/tools/xboxrecomp/src/d3d/fg34" "${CMAKE_BINARY_DIR}/defjam-fg34")
-    cmake_language(DEFER ID defjam_fg34 CALL include "${CMAKE_SOURCE_DIR}/tools/xboxrecomp/src/d3d/fg34/Integrar34.cmake")
-endif()
-# END_DEFJAM_FG34_DEFERRED_BUILD
-# DEFJAM_LSFG27_DEFERRED_BUILD
-if(ANDROID)
-    enable_language(CXX)
-    add_subdirectory("${CMAKE_SOURCE_DIR}/tools/xboxrecomp/src/d3d/lsfg27" "${CMAKE_BINARY_DIR}/defjam-lsfg27")
-    cmake_language(DEFER ID defjam_lsfg27 CALL include "${CMAKE_SOURCE_DIR}/tools/xboxrecomp/src/d3d/lsfg27/Integrar27.cmake")
-endif()
-# END_DEFJAM_LSFG27_DEFERRED_BUILD
+
 
 
 set(CMAKE_C_STANDARD 11)

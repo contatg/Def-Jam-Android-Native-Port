@@ -1,0 +1,64 @@
+// Host smoke test for the actual replay header. No Vulkan driver or title data.
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint64_t ULONGLONG,VkDeviceSize,VkPipeline,VkDescriptorSet;
+typedef struct{unsigned aspectMask;} VkClearAttachment;
+typedef struct{unsigned value;} VkClearRect,VkRect2D;
+typedef struct{int type,flags;} VkCommandBufferBeginInfo;
+enum {VK_IMAGE_ASPECT_COLOR_BIT=1,VK_IMAGE_ASPECT_DEPTH_BIT=2,VK_IMAGE_ASPECT_STENCIL_BIT=4,
+      D3DRS_STENCILENABLE,D3DRS_STENCILREF,D3DRS_STENCILMASK,D3DRS_STENCILWRITEMASK,
+      VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+#define VK_SUCCESS 0
+static int draws,clears,allowed=1,clock_ms=100;
+static unsigned char memory[32768] __attribute__((aligned(16)));
+static struct {
+ int emitted_scissor_valid,retired_n,frame_open,rs[16];
+ uint32_t dyn_off[3];float blend_color[4];
+ VkRect2D emitted_scissor;VkPipeline bound_pipe;VkDescriptorSet bound_set;
+ struct { unsigned char *map; unsigned size; } ubo;
+} vk;
+static int s_vk_wide_rings,s_surface_lost,s_upscale144,s_filter144,s_spatial34,s_have_overlay;
+static struct{int (*active)(void*);void *user;} s_overlay;
+int dj_pose_allowed(void){return allowed;}
+#define GetTickCount64() ((uint64_t)clock_ms)
+#define vkResetCommandPool(...) 0
+#define vkBeginCommandBuffer(cmd,info) ((info)->flags?0:1)
+#define pass_begin() ((void)0)
+#define pass_end() ((void)0)
+#define vkCmdClearAttachments(...) (++clears)
+#define vkCmdBindPipeline(...) ((void)0)
+#define vkCmdBindDescriptorSets(...) ((void)0)
+#define vkCmdSetScissor(...) ((void)0)
+#define vkCmdSetBlendConstants(...) ((void)0)
+#define vkCmdSetStencilReference(...) ((void)0)
+#define vkCmdSetStencilCompareMask(...) ((void)0)
+#define vkCmdSetStencilWriteMask(...) ((void)0)
+#define vkCmdBindVertexBuffers(...) ((void)0)
+#define vkCmdBindIndexBuffer(...) ((void)0)
+#define vkCmdDrawIndexed(...) (++draws)
+#define vkCmdDraw(...) (++draws)
+#include "d3d8_pose_replay.h"
+static float c[FG_FLOATS];
+static void record(float x,int shader){
+ VkClearRect r={0};VkClearAttachment a[]={{1},{2}};
+ clock_ms+=16;pose_begin();pose_clear(a,2,&r);
+ c[0]=x;memcpy(memory+16,c,sizeof c);vk.dyn_off[1]=16;
+ pose_capture(1,0,0,3,shader,3,c);
+ pose_capture(3,0,0,3,0,0,NULL);
+}
+static float value(void){float x;memcpy(&x,memory+16,4);return x;}
+int main(void){
+ vk.emitted_scissor_valid=1;vk.ubo.map=memory;vk.ubo.size=sizeof memory;
+ record(0,1);assert(!pose_prepare());fg_history_finish(&poses.history,1);
+ record(1,1);assert(pose_prepare());assert(value()==.5f);
+ assert(pose_replay() && value()==1 && draws==2 && clears==1);
+ fg_history_finish(&poses.history,1);
+ record(1.2f,2);assert(!pose_prepare());
+ record(99,1);assert(!pose_prepare());
+ record(1.2f,1);vk.retired_n=1;assert(!pose_prepare());vk.retired_n=0;
+ record(1.2f,1);allowed=0;assert(!pose_prepare());
+ allowed=1;record(1.2f,1);clock_ms+=100;assert(!pose_prepare());
+ poses.interrupted=1;record(1.2f,1);assert(!pose_prepare());
+ pose_reset();return 0;
+}

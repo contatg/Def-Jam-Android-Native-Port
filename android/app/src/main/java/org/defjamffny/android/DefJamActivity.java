@@ -247,7 +247,7 @@ public final class DefJamActivity extends SDLActivity {
                 try {
                     reportRuntime123();fpsView.update(nativeFrameStats());
                 } catch (UnsatisfiedLinkError ignored) { }
-                hudHandler.postDelayed(this, 500);
+                hudHandler.postDelayed(this, 250);
             }
         }
     };
@@ -500,16 +500,17 @@ public final class DefJamActivity extends SDLActivity {
             if((state&512)!=0){releaseStart();if(controls!=null)controls.releaseAll();if(menuControls!=null)menuControls.releaseAll();}
             if((state>>>12)!=0)showGraphicsRestart148(state>>>12);
             if((state&256)!=0&&editor==null)openControlsEditor();
-            if((state&1024)!=0)startActivity(new android.content.Intent(this,FramegenActivity29.class));
             if(fpsView==null)return;
             int visibility=(state&1)!=0&&editor==null?View.VISIBLE:View.GONE;
             if(fpsView.getVisibility()!=visibility)fpsView.setVisibility(visibility);
-            int layout = state & 0x0e;
+            int layout = state & 0x1e;
             if (layout != graphicsHudLayout) {
                 graphicsHudLayout = layout;
                 boolean classic = (layout & 8) != 0;
-                fpsView.setClassic(classic);
-                fpsView.setLayoutParams(fpsLayout((layout >> 1) & 3, classic));
+                fpsView.setStyle((layout >> 3) & 3);
+                FrameLayout.LayoutParams lp = fpsLayout((layout >> 1) & 3, classic);
+                if ((layout & 16) != 0) { lp.width=dp(106); lp.height=dp(36); }
+                fpsView.setLayoutParams(lp);
             }
         }catch(UnsatisfiedLinkError ignored){}
     }

@@ -1,0 +1,116 @@
+/* Android render thread only. Capture draw state, never guest RAM or input.
+ * Replay is only valid in the same frame slot, before pool/resource recycling. */
+#include "d3d8_framegen.h"
+extern int dj_pose_allowed(void);
+extern void dj_pose_present(int middle);
+typedef struct {
+    VkPipeline pipeline;
+    VkDescriptorSet descriptors;
+    VkDeviceSize vertex, index;
+    uint32_t offsets[3], count, kind, stencil[3];
+    VkRect2D scissor;
+    float blend[4];
+    VkClearAttachment clear[2];
+    VkClearRect rect;
+} PoseDraw;
+static struct {
+    FgHistory history;
+    PoseDraw draws[2048];
+    unsigned n, cleared;
+    int enabled, interrupted;
+    ULONGLONG previous_ms;
+} poses;
+
+static void pose_reset(void) {
+    fg_history_free(&poses.history);
+    poses.n=poses.enabled=poses.interrupted=poses.cleared=0;
+    poses.previous_ms=0;
+}
+static void pose_begin(void) {
+    poses.n=poses.cleared=0;
+    poses.enabled=!poses.interrupted && dj_pose_allowed() && fg_history_alloc(&poses.history);
+    fg_history_begin(&poses.history);
+    if(!poses.enabled) poses.history.previous_n=0;
+}
+static PoseDraw *pose_slot(void) {
+    if(!poses.enabled)return NULL;
+    if(poses.n>=sizeof poses.draws/sizeof *poses.draws) {
+        poses.enabled=0;
+        return NULL;
+    }
+    return &poses.draws[poses.n++];
+}
+static void pose_clear(const VkClearAttachment *att,unsigned n,const VkClearRect *rect) {
+    PoseDraw *d=pose_slot();
+    if(!d)return;
+    d->kind=0; d->count=n; d->rect=*rect;
+    memcpy(d->clear,att,n*sizeof *att);
+    for(unsigned i=0;i<n;i++)poses.cleared|=att[i].aspectMask;
+}
+static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
+                         unsigned count,uint32_t shader,unsigned vertices,const float *constants) {
+    PoseDraw *d=pose_slot();
+    if(!d)return;
+    unsigned required=VK_IMAGE_ASPECT_COLOR_BIT|VK_IMAGE_ASPECT_DEPTH_BIT;
+    if((poses.cleared&required)!=required || !vk.emitted_scissor_valid ||
+       (vk.rs[D3DRS_STENCILENABLE] && !(poses.cleared&VK_IMAGE_ASPECT_STENCIL_BIT))) {
+        poses.enabled=0;return;
+    }
+    d->kind=kind;d->vertex=vertex;d->index=index;d->count=count;
+    d->pipeline=vk.bound_pipe;d->descriptors=vk.bound_set;
+    d->scissor=vk.emitted_scissor;
+    memcpy(d->offsets,vk.dyn_off,sizeof d->offsets);
+    memcpy(d->blend,vk.blend_color,sizeof d->blend);
+    d->stencil[0]=vk.rs[D3DRS_STENCILREF]&255u;
+    d->stencil[1]=vk.rs[D3DRS_STENCILMASK]&255u;
+    d->stencil[2]=vk.rs[D3DRS_STENCILWRITEMASK]&255u;
+    if(!constants)return; /* fixed-function UI stays at its original transform */
+    FgHistory *h=&poses.history;
+    if(h->current_n && h->current[h->current_n-1].offset==d->offsets[1])return;
+    uint32_t key[]={kind,count,shader,vertices,poses.n};
+    uint64_t id=fg_hash(key,sizeof key,14695981039346656037ull);
+    id=fg_hash(&d->pipeline,sizeof d->pipeline,id);
+    fg_history_record(h,id,d->offsets[1],constants);
+}
+static int pose_prepare(void) {
+    ULONGLONG now=GetTickCount64();
+    int continuous=poses.previous_ms && now-poses.previous_ms<=40;
+    poses.previous_ms=now;
+    if(!poses.enabled || !continuous || !dj_pose_allowed() || vk.retired_n ||
+       s_vk_wide_rings || s_surface_lost || s_upscale144 || s_filter144 || s_spatial34 ||
+       (s_have_overlay && s_overlay.active(s_overlay.user)) || getenv("RECOMP_WINDOW_SHOT") ||
+       !fg_history_ready(&poses.history))return 0;
+    fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
+    return 1;
+}
+/* The midpoint fence has completed. No descriptor reset, ring advance or
+ * texture upload between the two passes. Restore all vertex constants first. */
+static int pose_replay(void) {
+    VkCommandBufferBeginInfo info={ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    info.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,0);
+    if(vkResetCommandPool(vk.dev,vk.pool,0)!=VK_SUCCESS ||
+       vkBeginCommandBuffer(vk.cmd,&info)!=VK_SUCCESS ||
+       vkBeginCommandBuffer(vk.cmd_up,&info)!=VK_SUCCESS)return 0;
+    vk.frame_open=1;
+    pass_begin();
+    for(unsigned i=0;i<poses.n;i++) {
+        const PoseDraw *d=&poses.draws[i];
+        if(!d->kind) {vkCmdClearAttachments(vk.cmd,d->count,d->clear,1,&d->rect);continue;}
+        vkCmdBindPipeline(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,d->pipeline);
+        vkCmdBindDescriptorSets(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,vk.pl,0,1,&d->descriptors,3,d->offsets);
+        vkCmdSetScissor(vk.cmd,0,1,&d->scissor);
+        vkCmdSetBlendConstants(vk.cmd,d->blend);
+        vkCmdSetStencilReference(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[0]);
+        vkCmdSetStencilCompareMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[1]);
+        vkCmdSetStencilWriteMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[2]);
+        vkCmdBindVertexBuffers(vk.cmd,0,1,&vk.vtx.buf,&d->vertex);
+        if(d->kind==1) {
+            vkCmdBindIndexBuffer(vk.cmd,vk.idx.buf,d->index,VK_INDEX_TYPE_UINT16);
+            vkCmdDrawIndexed(vk.cmd,d->count,1,0,0,0);
+        } else if(d->kind==2)vkCmdDraw(vk.cmd,4,d->count,0,0);
+        else vkCmdDraw(vk.cmd,d->count,1,0,0);
+    }
+    pass_end();
+    return 1;
+}

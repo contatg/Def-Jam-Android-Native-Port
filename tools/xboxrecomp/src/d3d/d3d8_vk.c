@@ -67,25 +67,23 @@
 #include "d3d8_quality145.h"
 #include <stdlib.h>
 #include <string.h>
-#include "d3d8_fg26_queue.h"
+
 #include "d3d8_cache_idle35.h"
 #if defined(__ANDROID__)
-#include "platform/android_framegen26.h"
+static void pose_begin(void);
 #endif
 
 /* v22: driver-call wall time includes CPU execution and scheduling delay. */
 static VkResult queue_submit22(VkQueue q,uint32_t n,const VkSubmitInfo *p,VkFence f){
-    DJ_SCOPE22(DJ_SUBMIT22);int held=fg26_queue_enter();
-    VkResult r=vkQueueSubmit(q,n,p,f);fg26_queue_leave(held);return r;
+    DJ_SCOPE22(DJ_SUBMIT22);
+    VkResult r=vkQueueSubmit(q,n,p,f);return r;
 }
 static VkResult queue_present22(VkQueue q,const VkPresentInfoKHR *p){
-    DJ_SCOPE22(DJ_PRESENT22);int held=fg26_queue_enter();
-    VkResult r=vkQueuePresentKHR(q,p);fg26_queue_leave(held);return r;
+    DJ_SCOPE22(DJ_PRESENT22);
+    VkResult r=vkQueuePresentKHR(q,p);return r;
 }
 #define vkQueueSubmit queue_submit22
 #define vkQueuePresentKHR queue_present22
-static VkResult device_idle26(VkDevice d){int held=fg26_queue_enter();VkResult r=vkDeviceWaitIdle(d);fg26_queue_leave(held);return r;}
-#define vkDeviceWaitIdle device_idle26
 
 #ifndef D3D_OK
 #define D3D_OK ((HRESULT)0)
@@ -504,6 +502,8 @@ static struct {
     VkSampler       set_samplers[STAGES];
     uint32_t        dyn_off[3];
     int             scissor_dirty;
+    VkRect2D        emitted_scissor;
+    int             emitted_scissor_valid;
 
     /* Device state as the translator set it. */
     DWORD  rs[MAX_RS];
@@ -841,6 +841,9 @@ static void frame_begin(void)
 #endif
     vk.consts_frame_valid = 0;
     vk.frame++;
+#if defined(__ANDROID__)
+    pose_begin();
+#endif
 }
 
 static void pass_begin(void)
@@ -863,6 +866,7 @@ static void pass_begin(void)
     vp.minDepth = 0.0f; vp.maxDepth = 1.0f;
     vkCmdSetViewport(vk.cmd, 0, 1, &vp);
     vk.in_pass = 1;
+    vk.emitted_scissor_valid = 0;
     vk.bound_pipe = VK_NULL_HANDLE;
     vk.bound_set = VK_NULL_HANDLE;
 #if defined(__ANDROID__)
@@ -881,6 +885,10 @@ static void pass_end(void)
 
 /* Uploads precede draws; presentation may return with the work pending.
  * Copies, overflow and other CPU consumers retain a synchronous path. */
+#if defined(__ANDROID__)
+static int s_surface_lost;
+#include "d3d8_pose_replay.h"
+#endif
 static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int synchronous)
 {
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -942,6 +950,10 @@ static VkResult frame_submit_present(VkSemaphore wait, VkSemaphore signal, int s
 
 static void frame_submit(void)
 {
+#if defined(__ANDROID__)
+    poses.interrupted=1;
+    poses.enabled=0;
+#endif
     (void)frame_submit_commands(VK_NULL_HANDLE, VK_NULL_HANDLE, 1);
     (void)frame_drain_pending();
 }
@@ -2396,8 +2408,8 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         vk.dyn_off,vk.blend_color,k.stencil,stencil_values);
     unsigned wanted=k.stencil?31u:3u;
     ++s_draw_checks;
-    for(unsigned mask=wanted;mask;mask>>=1)s_state_commands+=mask&1u;
-    for(unsigned mask=wanted&~changed;mask;mask>>=1)s_state_skipped+=mask&1u;
+    s_state_commands += k.stencil ? 5u : 2u;
+    s_state_skipped += __builtin_popcount(wanted & ~changed);
     if(changed&DRAW_BIND_SET)
 #endif
     vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
@@ -2420,7 +2432,14 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
             sc.offset.x = sc.offset.y = 0;
             sc.extent.width = vk.tw; sc.extent.height = vk.th;
         }
-        vkCmdSetScissor(vk.cmd, 0, 1, &sc);
+        // Compare the final, scaled rectangle. Multiple guest clips can
+        // round to the same pixels. Never reuse across render passes.
+        if (!vk.emitted_scissor_valid ||
+            memcmp(&sc, &vk.emitted_scissor, sizeof sc) != 0) {
+            vkCmdSetScissor(vk.cmd, 0, 1, &sc);
+            vk.emitted_scissor = sc;
+            vk.emitted_scissor_valid = 1;
+        }
         vk.scissor_dirty = 0;
     }
 #if defined(__ANDROID__)
@@ -2661,6 +2680,9 @@ int d3d8_Nv2aProgramDraw(uint32_t hash, const char *hlsl, uint32_t used,
     if (!bind_draw(e->shader, (uint8_t)nattr, (uint8_t)points, topo))
         return 1;
     vkCmdBindVertexBuffers(vk.cmd, 0, 1, &vk.vtx.buf, &vat);
+#if defined(__ANDROID__)
+    if(poses.enabled)pose_capture(points?2:1,vat,iat,nidx,hash,nverts,consts);
+#endif
     if (points) {
         vkCmdDraw(vk.cmd, 4, nidx, 0, 0);
     } else {
@@ -2702,7 +2724,9 @@ static HRESULT __stdcall dev_Reset(IDirect3DDevice8 *s, D3DPRESENT_PARAMETERS *p
 { (void)s; (void)pp; return D3D_OK; }
 
 static void swapchain_make(void);
-static int s_surface_lost;          /* DEFJAM_V6 */
+#if !defined(__ANDROID__)
+static int s_surface_lost;
+#endif
 static unsigned s_lost_tick;
 static void surface_rebuild(void);
 
@@ -3311,91 +3335,6 @@ static void present_clear_and_blit(uint32_t image, VkImage from, const VkImageBl
                    s_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 }
 
-#if defined(__ANDROID__)
-#include "d3d8_fg26_impl.h"
-static int framegen_requested26(void){
-    return fg27_requested()!=0;
-}
-static int framegen_prepare26(void){
-    extern int defjam_android_combat_active(void);
-    int requested=framegen_requested26(),lsfg=fg27_requested();
-    unsigned blocked=0;
-    if(!vk.swap||s_surface_lost)blocked|=1;
-    if(s_have_overlay&&s_overlay.active(s_overlay.user))blocked|=2;
-    if(s_upscale144)blocked|=4;
-    if(s_filter144)blocked|=8;
-    if(s_spatial34)blocked|=256;
-    if(getenv("RECOMP_WINDOW_SHOT"))blocked|=16;
-    if(lsfg==1&&!defjam_android_combat_active())blocked|=32;
-    if(lsfg&&(defjam_power25_resolution()||defjam_power25_fg30_blocked()))blocked|=64;
-    static uint64_t recovered_since30;
-    if(atomic_load(&fg30_slow_paused)) {
-        uint64_t now30=fg26_now();
-        if(s_present_fps>=24.f) {
-            if(!recovered_since30)recovered_since30=now30;
-            if(now30-recovered_since30>=3000000000ull) {
-                atomic_store(&fg30_slow_paused,0);recovered_since30=0;
-                LOG("[FG30] source recovered; retrying frame generation");
-            }
-        } else recovered_since30=0;
-        if(atomic_load(&fg30_slow_paused))blocked|=128;
-    }
-    static int last_state30=-1;
-    int state30=(int)(blocked<<2)|(atomic_load(&fg26_active)?1:0)|(atomic_load(&fg26_latched)?2:0);
-    if(requested&&state30!=last_state30){LOG("[FG14] classic presenter engine=%s active=%d block_mask=0x%x latched=%d device_ready=%d; blocks:1surface 2overlay 4FSR1 8filter 16capture 32Win-FG-combat-only 64thermal 128slow-source 256spatial-upscaler",lsfg==2?"LSFG":lsfg==1?"Win-FG":"off",atomic_load(&fg26_active),blocked,atomic_load(&fg26_latched),fg27_device_ready);last_state30=state30;}
-    int allowed=requested&&!blocked;
-    if(atomic_load(&fg26.error)){
-        int error=atomic_load(&fg26.error);LOG("[FG26] fallback result=%d; WSI changes may retry after rebuilding, slow-source may recover; budget/device failures remain disabled",error);
-        if(error!=VK_ERROR_SURFACE_LOST_KHR&&error!=VK_ERROR_OUT_OF_DATE_KHR&&!(error==VK_NOT_READY&&atomic_load(&fg30_slow_paused)))atomic_store(&fg26_latched,1);
-        fg26_stop();
-        if(error==VK_ERROR_SURFACE_LOST_KHR)s_surface_lost=1;
-        if(error==VK_ERROR_OUT_OF_DATE_KHR){VkSwapchainKHR before=vk.swap;swapchain_make();if(!vk.swap||vk.swap==before)s_surface_lost=1;}
-        return 0;
-    }
-    if(!allowed){if(atomic_load(&fg26_active))fg26_stop();return 0;}
-    if(atomic_load(&fg26_active))return 1;
-    if(atomic_load(&fg26_latched))return 0;
-    if(fg27_requested()&&!fg27_device_ready){LOG("[LSFG27] required compute/storage features unavailable; original renderer retained");atomic_store(&fg26_latched,1);return 0;}
-    FG26Config config={.instance=vk.inst,.physical=vk.phys,.device=vk.dev,.queue=vk.queue,.family=vk.qfam,
-        .get_instance_proc=vkGetInstanceProcAddr,.lsfg27=fg27_requested(),.fp16=fg27_fp16_enabled,
-        .multiplier=(unsigned)fg27_setting("DEFJAM_LSFG30_MULTIPLIER",2,2,4),
-        .refresh=(unsigned)fg27_setting("DEFJAM_LSFG30_REFRESH",60,60,120),
-        .flow_scale=fg27_setting("DEFJAM_LSFG27_FLOW",25,25,100)/100.f,
-        .gpu_budget_us=(unsigned)fg27_setting("DEFJAM_LSFG27_GPU_BUDGET",4000,2000,8000),
-        .width=vk.tw,.height=vk.th,.swap_count=vk.swap_n,.swap_width=vk.swap_ext.width,.swap_height=vk.swap_ext.height,.swap=vk.swap};
-    if(config.lsfg27) {
-        unsigned max_height=(unsigned)fg27_setting("DEFJAM_LSFG32_HEIGHT",480,240,960);
-        if(config.height>max_height){config.width=(uint32_t)(((uint64_t)config.width*max_height/config.height+1u)&~1u);config.height=max_height;}
-        LOG("[LSFG32] processing=%ux%u game_target=%ux%u; private snapshots only, generator budget excludes WSI/copy-only frames",config.width,config.height,vk.tw,vk.th);
-    }
-    if(config.refresh!=60&&config.refresh!=90&&config.refresh!=120)config.refresh=60;
-    LOG("[LSFG30] multiplier=%u requested_output_hz=%u; effective ratio is display/GPU limited",config.multiplier,config.refresh);
-    memcpy(config.swap_images,vk.swap_img,sizeof config.swap_images);present_rect(vk.swap_ext.width,vk.swap_ext.height,config.rectangle);
-    VkQueueFamilyProperties families[32];uint32_t count=32;vkGetPhysicalDeviceQueueFamilyProperties(vk.phys,&count,families);
-    VkPhysicalDeviceProperties props;vkGetPhysicalDeviceProperties(vk.phys,&props);
-    config.timestamp_bits=vk.qfam<count?families[vk.qfam].timestampValidBits:0;config.timestamp_period=props.limits.timestampPeriod;
-    if(!config.timestamp_bits){LOG("[FG26] no GPU timestamps; experiment unavailable because GPU-cost guard cannot operate");atomic_store(&fg26_latched,1);return 0;}
-    return fg26_start(&config);
-}
-static HRESULT framegen_source_present26(void){
-    if(!vk.frame_open)return D3DERR_INVALIDCALL;
-    if(vk.tw==s_alloc_w25&&vk.th==s_alloc_h25)post_apply145();
-    VkImage from=vk.color;uint32_t width=vk.tw,height=vk.th;
-    int post=post_draw144(&from,&width,&height);
-    int ramped=post||((vk.tw==s_alloc_w25&&vk.th==s_alloc_h25)?gamma_draw():0);
-    if(ramped&&!post)from=vk.final;
-    else if(!ramped)image_layout(vk.cmd,vk.color,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    int index=fg26_reserve();fg26_capture(vk.cmd,index,from,width,height);
-    if(!ramped)image_layout(vk.cmd,vk.color,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    int async=s_vk_frame_count>1&&!s_vk_wide_rings;
-    VkResult result=frame_submit_present(VK_NULL_HANDLE,VK_NULL_HANDLE,!async,1);
-    fg26_publish(index,result==VK_SUCCESS);
-    if(result!=VK_SUCCESS)return D3DERR_INVALIDCALL;
-    extern void defjam_android_frame_source26(void);defjam_android_frame_source26();
-    if(defjam_kernel_profile_mode)defjam_perf_frame(0,0);
-    frame_advance();return D3D_OK;
-}
-#endif
 
 static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const RECT *dst,
                                      HWND wnd, void *dirty)
@@ -3484,8 +3423,10 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
         swapchain_make();
         if (!vk.swap) s_surface_lost = 1;
     }
+    int midpoint=0;
 #if defined(__ANDROID__)
-    if(framegen_prepare26())return framegen_source_present26();
+    int replayed=0;
+acquire_pose:
 #endif
     if (vk.swap) {
         /* A short wait: a covered or minimised window may have no image to
@@ -3509,7 +3450,9 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
     }
     if (have) {
         VkImageBlit blit;
-
+#if defined(__ANDROID__)
+        if(!replayed)midpoint=pose_prepare();
+#endif
         if(vk.tw==s_alloc_w25&&vk.th==s_alloc_h25)post_apply145();
         VkImage from = vk.color;
         uint32_t source_w144=vk.tw,source_h144=vk.th;
@@ -3540,10 +3483,10 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
             image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
-    int async = s_vk_frame_count > 1 && !s_vk_wide_rings && !shot
+    int async = !midpoint && s_vk_frame_count > 1 && !s_vk_wide_rings && !shot
              && (!have || s_vk_present_ready);
     VkSemaphore done = async && have ? vk.present_done[image] : VK_NULL_HANDLE;
-    if (frame_submit_present(have ? vk.acquired : VK_NULL_HANDLE, done, !async, vk.swap != VK_NULL_HANDLE) != VK_SUCCESS)
+    if (frame_submit_present(have ? vk.acquired : VK_NULL_HANDLE, done, !async, !midpoint && vk.swap != VK_NULL_HANDLE) != VK_SUCCESS)
         return D3DERR_INVALIDCALL;
     if (shot && s_shot_pending)
         shot_write();
@@ -3592,6 +3535,15 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
     if (!have)
         trace_pacing();
 #if defined(__ANDROID__)
+    int accepted=have&&(r==VK_SUCCESS||r==VK_SUBOPTIMAL_KHR);
+    if(accepted)dj_pose_present(midpoint);
+    if(midpoint && accepted && poses.enabled) {
+        if(!pose_replay())return D3DERR_INVALIDCALL;
+        midpoint=0;replayed=1;have=0;shot=0;measured_present_ns=0;
+        goto acquire_pose;
+    }
+    fg_history_finish(&poses.history,accepted && poses.enabled && !poses.interrupted);
+    poses.interrupted=0;
     extern void defjam_android_present_observed(uint64_t present_ns,int accepted);
     defjam_android_present_observed(measured_present_ns,have&&(r==VK_SUCCESS||r==VK_SUBOPTIMAL_KHR));
     if(defjam_kernel_profile_mode)defjam_perf_frame(measured_present_ns,have);
@@ -3650,6 +3602,9 @@ static HRESULT __stdcall dev_Clear(IDirect3DDevice8 *s, DWORD count, const D3DRE
     rect.rect.extent.width = vk.tw;
     rect.rect.extent.height = vk.th;
     rect.layerCount = 1;
+#if defined(__ANDROID__)
+    if(poses.enabled)pose_clear(att,n,&rect);
+#endif
     vkCmdClearAttachments(vk.cmd, n, att, 1, &rect);
     return D3D_OK;
 }
@@ -3763,6 +3718,9 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *s, D3DPRIMITIVETY
     if (!bind_draw(vk.vs_fixed, 0, 0, topo))
         return D3DERR_INVALIDCALL;
     vkCmdBindVertexBuffers(vk.cmd, 0, 1, &vk.vtx.buf, &vat);
+#if defined(__ANDROID__)
+    if(poses.enabled)pose_capture(3,vat,0,count,0,0,NULL);
+#endif
     vkCmdDraw(vk.cmd, count, 1, 0, 0);
     return D3D_OK;
 }
@@ -3943,7 +3901,9 @@ static void swapchain_make(void)
     uint32_t nf = 64, nm = 16, i;
     VkSwapchainKHR old = vk.swap;
     int w = 0, h = 0;
-    fg26_stop();
+#if defined(__ANDROID__)
+    pose_reset();
+#endif
 
     if (!vk.surface)
         return;
@@ -4083,7 +4043,9 @@ static void swapchain_make(void)
 static void surface_rebuild(void)
 {
     VkSurfaceKHR fresh = VK_NULL_HANDLE;
-    fg26_stop();
+#if defined(__ANDROID__)
+    pose_reset();
+#endif
 
     if (!s_have_host || !s_host.create_surface || !vk.inst || !vk.dev)
         return;
@@ -4112,10 +4074,6 @@ static int device_make(void)
     VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     VkPhysicalDeviceFeatures supported144={0},enabled144={0};
-#if defined(__ANDROID__)
-    uint32_t extensions_before27=0;
-    VkPhysicalDeviceShaderFloat16Int8Features fp27={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
-#endif
     VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     VkExtensionProperties iext[256], dext[512];
     VkPhysicalDevice devs[8];
@@ -4258,39 +4216,9 @@ static int device_make(void)
     dci.ppEnabledExtensionNames = dev_ext;
     vkGetPhysicalDeviceFeatures(vk.phys,&supported144);
     enabled144.samplerAnisotropy=supported144.samplerAnisotropy;
-#if defined(__ANDROID__)
-    fg27_device_ready=fg27_fp16_enabled=0;extensions_before27=n_dev;
-    if(fg27_requested()&&(fg27_requested()==2||(app.apiVersion>=VK_API_VERSION_1_1&&props.apiVersion>=VK_API_VERSION_1_1))&&(qf[vk.qfam].queueFlags&VK_QUEUE_COMPUTE_BIT)&&
-       supported144.shaderStorageImageExtendedFormats&&supported144.shaderStorageImageWriteWithoutFormat) {
-        enabled144.shaderStorageImageExtendedFormats=VK_TRUE;
-        enabled144.shaderStorageImageWriteWithoutFormat=VK_TRUE;
-        fg27_device_ready=1;
-        if(fg27_requested()==2&&fg27_setting("DEFJAM_LSFG27_FP16",0,0,1)&&
-           has_ext(dext,n_dext,VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)&&vkGetPhysicalDeviceFeatures2) {
-            VkPhysicalDeviceFeatures2 probe={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&fp27};
-            vkGetPhysicalDeviceFeatures2(vk.phys,&probe);
-            if(fp27.shaderFloat16) {
-                fp27.shaderInt8=VK_FALSE;dev_ext[n_dev++]=VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME;
-                dci.pNext=&fp27;fg27_fp16_enabled=1;
-                dci.enabledExtensionCount=n_dev;
-            }
-        }
-        LOG("[LSFG27] native features enabled storageExtended=1 writeWithoutFormat=1 fp16=%d; private backend borrows existing Turnip",fg27_fp16_enabled);
-    }
-#endif
     dci.pEnabledFeatures=&enabled144;
     s_anisotropy_max144=supported144.samplerAnisotropy?props.limits.maxSamplerAnisotropy:1.0f;
     VkResult device_result27=vkCreateDevice(vk.phys, &dci, NULL, &vk.dev);
-#if defined(__ANDROID__)
-    if(device_result27!=VK_SUCCESS&&fg27_device_ready) {
-        LOG("[LSFG27] optional device feature request failed=%d; retrying original features on the same driver",device_result27);
-        enabled144.shaderStorageImageExtendedFormats=VK_FALSE;
-        enabled144.shaderStorageImageWriteWithoutFormat=VK_FALSE;
-        dci.pNext=NULL;dci.enabledExtensionCount=extensions_before27;
-        fg27_device_ready=fg27_fp16_enabled=0;vk.dev=VK_NULL_HANDLE;
-        device_result27=vkCreateDevice(vk.phys,&dci,NULL,&vk.dev);
-    }
-#endif
     if (device_result27 != VK_SUCCESS) {
 #if defined(__ANDROID__)
         if (s_android_loader == ANDROID_LOADER_CUSTOM) {

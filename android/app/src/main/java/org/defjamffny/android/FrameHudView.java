@@ -12,12 +12,9 @@ final class FrameHudView extends View {
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Typeface typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private String rate = "-- FPS", detail = "-- ms  |  p99 --", compactRate = "-- FPS";
-    private boolean classic;
-    void setClassic(boolean classic) {
-        if (this.classic != classic) {
-            this.classic = classic;
-            invalidate();
-        }
+    private int style;
+    void setStyle(int next) {
+        if (style != next) { style=next; invalidate(); }
     }
     FrameHudView(Context context){super(context);setFocusable(false);setClickable(false);}
     private float dp(float n){return n*getResources().getDisplayMetrics().density;}
@@ -27,17 +24,30 @@ final class FrameHudView extends View {
         compactRate=fps>.1f?Math.round(fps)+" FPS":"-- FPS";
         rate=fps>.1f?String.format(Locale.US,"%.1f FPS",fps):"-- FPS";
         detail=mean<=0?"-- ms  |  p99 --":String.format(Locale.US,"%.1f ms  |  p99 %s",mean,Float.isInfinite(p99)?">800":String.format(Locale.US,"%.1f",p99));
-        if(values.length>=10&&values[6]>.5f){
-            compactRate=Math.round(fps)+" → "+Math.round(values[8])+" FPS";
-            rate=String.format(Locale.US,"Real %.0f | Saída %.0f",values[0],values[8]);
-            detail=String.format(Locale.US,"FG únicos %.0f/s · envios",values[9]);
+        if (values.length>=9 && values[8]>0) {
+            rate=Math.round(fps)+" → "+Math.round(values[8])+" FPS";
+            compactRate=rate;
         }
         setContentDescription(rate+", "+detail);invalidate();
     }
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);
         float w=getWidth(),h=getHeight();
-        if (!classic) {
+        if (style == 2) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xd9100e0b);
+            c.drawRoundRect(0,0,w,h,dp(6),dp(6),paint);
+            paint.setColor(0xffffc552);
+            c.drawRoundRect(dp(4),dp(6),dp(7),h-dp(6),dp(1),dp(1),paint);
+            paint.setTypeface(Typeface.DEFAULT_BOLD);
+            paint.setTextSize(dp(19));
+            float measured=paint.measureText(compactRate);
+            if (measured>w-dp(17) && w>dp(17)) paint.setTextSize(dp(19)*(w-dp(17))/measured);
+            c.drawText(compactRate,(w+dp(6)-paint.measureText(compactRate))/2,
+                    (h-paint.ascent()-paint.descent())/2,paint);
+            return;
+        }
+        if (style == 0) {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xe8101318);
             c.drawRoundRect(0, 0, w, h, dp(5), dp(5), paint);

@@ -16,9 +16,10 @@
 #include <cstring>
 #include <string>
 
+extern "C" void dj_pose_enable(int);
 namespace {
 std::atomic<int> request145{0},editor145{0},language145{0},legacy_hud145{1},hud145{-1},position145{0};
-std::atomic<int> framegen29{0},hudStyle{0};
+std::atomic<int> hudStyle{0};
 std::atomic<unsigned> restart148{0};std::atomic<int> closed148{0},active148{0};
 std::atomic<long long> reopen148{0};double leaving148=0,armed148=0;
 static long long clock148(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
@@ -39,39 +40,35 @@ std::string value145(int id){
  using namespace graphics145;int v=draft145.value[id];char b[96];
  if(id==PRESET){const char *en[]={"Custom","Performance","Balanced","Quality"},*pt[]={"Personalizado","Desempenho","Equilibrado","Qualidade"},*es[]={"Personalizado","Rendimiento","Equilibrado","Calidad"};return word(en[v],pt[v],es[v]);}
  if(id==SPATIAL){const char *en[]={"Original","Bicubic","Lanczos-2"},*pt[]={"Original","Bicúbico","Lanczos-2"},*es[]={"Original","Bicúbico","Lanczos-2"};return word(en[v],pt[v],es[v]);}
- if(id==FG_ENABLE)return v==1?"Win-FG v37":v==2?"Lossless / LSFG":word("Off","Desligado","Desactivado");
  if(id==STORY_SUBTITLES)return v==1?word("All scenes","Todas as cenas","Todas las escenas"):v==2?word("Original","Original","Original"):word("Automatic","Automático","Automático");
- if(id==FG_MULTIPLIER){snprintf(b,sizeof b,"x%d",v);return b;}
- if(id==FG_REFRESH){snprintf(b,sizeof b,"%d Hz",v);return b;}
- if(id==FG_FLOW){snprintf(b,sizeof b,"%d%%",v);return b;}
  if(id==SCALE){snprintf(b,sizeof b,v==2160?"2160p / 4K":"%dp",v);return b;}
  if(id==FPS){if(v==-1)return word("Auto 30 / 60","Auto 30 / 60","Auto 30 / 60");if(!v)return word("Original","Original","Original");snprintf(b,sizeof b,"%d FPS",v);return b;}
  if(id==ASPECT){const char *a[]={"4:3","Stretch","Automatic widescreen","16:9","","21:9"};if(v==1)return word("Stretch","Esticada","Estirada");if(v==2)return word("Automatic widescreen","Widescreen automático","Panorámico automático");return a[v];}
  if(id==BILINEAR)v=!v;
  if(id==ANISO){if(v==1)return word("Original","Original","Original");snprintf(b,sizeof b,"%dx",v);return b;}
  if(id==SHARPNESS){snprintf(b,sizeof b,"%d%%",100-v/2);return b;}
- if(id==HUD_STYLE)return v?word("Classic","Antigo","Clásico"):word("Compact","Compacto","Compacto");
+ if(id==HUD_STYLE)return v==2?"Armageddon":v?word("Classic","Antigo","Clásico"):word("Compact","Compacto","Compacto");
  if(id==HUD_POSITION){const char *en[]={"Top right","Top center","Top left"},*pt[]={"Superior direito","Superior central","Superior esquerdo"},*es[]={"Superior derecho","Superior central","Superior izquierdo"};return word(en[v],pt[v],es[v]);}
  if(id==FILTER){const char *en[]={"Original","Sharpen","Vivid","Scanlines","CRT","Tone mapping (SDR)"},*pt[]={"Original","Nitidez","Cores vivas","Linhas de varredura","CRT","Mapeamento de tons"},*es[]={"Original","Nitidez","Colores vivos","Líneas de barrido","CRT","Mapeo de tonos"};return word(en[v],pt[v],es[v]);}
  return v?word("On","Ligado","Activado"):word("Off","Desligado","Desactivado");
 }
 const char *help145(int id){
  using namespace graphics145;
- if(id==FG_ENABLE||id==FG_MULTIPLIER||id==FG_FLOW)return word("Experimental optical flow; adds latency. Restart. Cannot combine with FSR1 or image filters.","Fluxo óptico experimental; aumenta a latência. Reinicie. Incompatível com FSR1 e filtros de imagem.","Flujo óptico experimental; añade latencia. Reinicia. Incompatible con FSR1 y filtros.");
- if(id==SPATIAL)return word("Bicubic / Lanczos-2 enlarge the image and cost GPU. Restart; FG and FSR1 must be off.","Bicúbico / Lanczos-2 ampliam a imagem e usam GPU. Reinicie; desligue FG e FSR1.","Bicúbico / Lanczos-2 amplían la imagen y usan GPU. Reinicia; desactiva FG y FSR1.");
+ if(id==MATRIX_REPLAY)return word("Experimental: offline, 60 FPS, 120 Hz.","Experimental: offline, 60 FPS, tela 120 Hz.","Experimental: sin conexión, 60 FPS, 120 Hz.");
+ if(id==SPATIAL)return word("Disable FSR1 first.","Desative o FSR1 primeiro.","Desactiva FSR1 primero.");
  if(id==PRESET)return word("Performance keeps 1x and disables costly image effects. Existing automatic 30/60 pacing is retained.","Desempenho usa 1x e desliga efeitos de imagem caros. Mantém o ritmo automático 30/60.","Rendimiento usa 1x y desactiva efectos de imagen costosos. Mantiene el ritmo automático 30/60.");
  if(id==SCALE)return word("Higher resolution costs more GPU time. * Restart the game to apply.","Resolução maior exige mais GPU. * Reinicie o jogo para aplicar.","Una resolución mayor exige más GPU. * Reinicia el juego para aplicar.");
  if(id==FSR||id==FXAA||id==SHARPNESS)return word("FSR enlarges a lower-resolution picture and replaces FXAA while active. Optional GPU cost.","FSR amplia a imagem em baixa resolução e substitui o FXAA quando ativo. Usa mais GPU.","FSR amplía la imagen a baja resolución y sustituye a FXAA cuando está activo. Usa más GPU.");
- if(id==FG_REFRESH||(id==FPS&&draft145.value[FG_ENABLE]))return word("For x2, set 30 FPS at 60 Hz or 60 FPS at 120 Hz.","Para x2, limite em 30 FPS para 60 Hz ou 60 FPS para 120 Hz.","Para x2, limita a 30 FPS para 60 Hz o a 60 FPS para 120 Hz.");
  if(id==FPS)return word("Presentation limit only. Automatic keeps the existing 30/60 policy and game speed.","Limita a apresentação. Automático mantém a política 30/60 e a velocidade do jogo.","Limita la presentación. Automático mantiene la política 30/60 y la velocidad del juego.");
  if(rows()[id].restart)return word("* Saved for the next launch. Restart the game after applying.","* Salvo para a próxima abertura. Reinicie o jogo após aplicar.","* Guardado para el próximo inicio. Reinicia el juego después de aplicar.");
  return word("Use left / right to change. Apply to save; Back keeps the current settings.","Use esquerda / direita para alterar. Aplique para salvar; Voltar mantém as opções atuais.","Usa izquierda / derecha para cambiar. Aplica para guardar; Atrás mantiene las opciones actuales.");
 }
 bool apply145(){
- using namespace graphics145;bool pending=draft145.needs_restart();std::array<int,COUNT> before{};
- if((draft145.value[FG_ENABLE]&&(draft145.value[FSR]||draft145.value[FILTER]||draft145.value[SPATIAL])) || (draft145.value[FSR]&&draft145.value[SPATIAL])){
-  status145=word("Choose FG, FSR1 or one spatial upscaler. FG also requires image filters off.","Escolha FG, FSR1 ou um ampliador espacial. Com FG, desligue também o filtro de imagem.","Elige FG, FSR1 o un ampliador espacial. Con FG, desactiva también el filtro de imagen.");return false;
+ using namespace graphics145;bool pending=draft145.needs_restart();
+ if(draft145.value[FSR] && draft145.value[SPATIAL]){
+  status145=word("Choose one upscaler.","Escolha apenas um ampliador.","Elige un solo escalador.");return false;
  }
+ std::array<int,COUNT> before{};
  for(int i=0;i<COUNT;i++){const RecompSetting *s=recomp_settings_find(rows()[i].section,rows()[i].key);before[i]=s?s->stored:rows()[i].def;}
  for(int i=0;i<COUNT;i++)if(recomp_settings_set(rows()[i].section,rows()[i].key,draft145.value[i])<0){
   for(int j=0;j<i;j++)recomp_settings_set(rows()[j].section,rows()[j].key,before[j]);
@@ -82,6 +79,7 @@ bool apply145(){
   for(int i=0;i<COUNT;i++)recomp_settings_set(rows()[i].section,rows()[i].key,before[i]);
   status145=word("Could not save. Check storage access.","Não foi possível salvar. Verifique o acesso aos arquivos.","No se pudo guardar. Revisa el acceso a archivos.");return false;
  }
+ dj_pose_enable(draft145.value[MATRIX_REPLAY]);
  defjam_sched_set_limit145(draft145.value[FPS]);
  d3d8_vk_quality145(draft145.value[FSR],draft145.value[FXAA],draft145.value[FILTER],draft145.value[SHARPNESS]);
  hud145=draft145.value[HUD];position145=draft145.value[HUD_POSITION];hudStyle=draft145.value[HUD_STYLE];
@@ -118,7 +116,7 @@ void border145(Canvas145 &c){
  for(int corner=0;corner<4;corner++){float x=corner&1?700:60,y=corner&2?415:65,dx=corner&1?-12:12,dy=corner&2?-12:12;c.line(x,y,x+dx,y,CREAM145,2);c.line(x,y,x,y+dy,CREAM145,2);}
 }
 }
-extern "C" void graphics145_ready(void){hud145=recomp_settings_get("graphics","hud145",-1);position145=recomp_settings_get("graphics","hud_position145",0);hudStyle=stored145(graphics145::HUD_STYLE);}
+extern "C" void graphics145_ready(void){dj_pose_enable(stored145(graphics145::MATRIX_REPLAY));hud145=recomp_settings_get("graphics","hud145",-1);position145=recomp_settings_get("graphics","hud_position145",0);hudStyle=stored145(graphics145::HUD_STYLE);}
 extern "C" void graphics145_request(void){request145=1;}
 extern "C" void graphics148_editor(void){editor145=1;}
 extern "C" void graphics148_closed(void){active148=0;closed148=1;reopen148=clock148()+750;request145=0;}
@@ -128,7 +126,7 @@ extern "C" int graphics145_android_state(int legacy_hud,int language){
  legacy_hud145=legacy_hud!=0;language145=std::max(0,std::min(2,language));
  int hud=hud145.load();if(hud<0)hud=legacy_hud;
  int pos=position145.load();pos=std::max(0,std::min(2,pos));
- return (hud?1:0)|(pos<<1)|(hudStyle.load()==1?8:0)|(editor145.exchange(0)?256:0)|(closed148.exchange(0)?512:0)|(framegen29.exchange(0)?1024:0)|(int)(restart148.exchange(0)<<12);
+ return (hud?1:0)|(pos<<1)|((hudStyle.load()&3)<<3)|(editor145.exchange(0)?256:0)|(closed148.exchange(0)?512:0)|(int)(restart148.exchange(0)<<12);
 }
 namespace graphics145 {
 void open(){active148=1;leaving148=0;armed148=-1;wait_input147=false;from_game147=false;read145();page145=-1;selected145=0;leave145=0;confirm145=false;status145.clear();}
@@ -139,7 +137,7 @@ bool draw(ImVec2 display){
  if(leave145&&(ImGui::GetTime()>=leaving148||(!ImGui::IsMouseDown(0)&&!ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown)&&!ImGui::IsKeyDown(ImGuiKey_GamepadFaceRight)&&!ImGui::IsKeyDown(ImGuiKey_Enter)&&!ImGui::IsKeyDown(ImGuiKey_Escape)&&!ImGui::IsKeyDown(ImGuiKey_K)&&!ImGui::IsKeyDown(ImGuiKey_L)))){
   fprintf(stderr,"[GRAPHICS148] closing; release_timeout=%d\n",ImGui::GetTime()>=leaving148);
   active148=0;closed148=1;reopen148=clock148()+750;request145=0;
-  if(leave145==2)editor145=1;if(leave145==3){framegen29=1;fprintf(stderr,"[FRAMEGEN29] open_settings\n");}leave145=0;return false;
+  if(leave145==2)editor145=1;leave145=0;return false;
  }
  Canvas145 c(display);c.dl->AddRectFilled(ImVec2(0,0),display,IM_COL32(0,0,0,165));border145(c);
  c.text(word("OPTIONS","OPÇÕES","OPCIONES"),64,26,30,CREAM145,0);
@@ -163,21 +161,21 @@ bool draw(ImVec2 display){
  }
  if(page145<0){
   c.text(word("GAME OPTIONS","OPÇÕES DO JOGO","OPCIONES DEL JUEGO"),88,98,17,GOLD145);
-  const char *labels[]={word("GRAPHICS","GRÁFICOS","GRÁFICOS"),word("EDIT TOUCH CONTROLS","EDITAR CONTROLES","EDITAR CONTROLES"),word("FRAME GENERATION","GERAÇÃO DE QUADROS","GENERACIÓN DE CUADROS"),word("BACK TO GAME","VOLTAR AO JOGO","VOLVER AL JUEGO")};
-  if(up)selected145=(selected145+3)%4;if(down)selected145=(selected145+1)%4;
-  for(int i=0;i<4;i++){float y=132.f+i*56;
+  const char *labels[]={word("GRAPHICS","GRÁFICOS","GRÁFICOS"),word("EDIT TOUCH CONTROLS","EDITAR CONTROLES","EDITAR CONTROLES"),word("BACK TO GAME","VOLTAR AO JOGO","VOLVER AL JUEGO")};
+  if(up)selected145=(selected145+2)%3;if(down)selected145=(selected145+1)%3;
+  for(int i=0;i<3;i++){float y=132.f+i*56;
    if(i==selected145){c.fill(83,y-3,594,48,IM_COL32(56,20,22,220));c.dl->AddRect(c.p(83,y-3),c.p(677,y+45),RED145,0,0,3*c.scale);}
    c.text(labels[i],107,y+5,24,i==selected145?CREAM145:GREY145);
    if(click&&c.hit(83,y-3,594,48)){selected145=i;accept=true;}
   }
   if(back){leave145=1;return true;}
-  if(accept){if(selected145==0){read145();page145=0;selected145=0;status145.clear();}else if(selected145==1){leave145=2;return true;}else if(selected145==2){leave145=3;return true;}else{leave145=1;return true;}}
+  if(accept){if(selected145==0){read145();page145=0;selected145=0;status145.clear();}else if(selected145==1){leave145=2;return true;}else{leave145=1;return true;}}
   c.text(word("A  SELECT     B  BACK","A  SELECIONAR     B  VOLTAR","A  ELEGIR     B  ATRÁS"),88,437,16,CREAM145);
   return true;
  }
  c.text(word("GRAPHICS","GRÁFICOS","GRÁFICOS"),88,94,22,CREAM145,0);
  c.text("LB / RB  -  L1 / R1",88,120,9,GOLD145);
- const char *pages[]={word("DISPLAY","TELA","PANTALLA"),word("IMAGE","IMAGEM","IMAGEN"),word("PERF.","DESEMP.","REND."),word("SCALE / FG","ESCALA / FG","ESCALA / FG")};
+ const char *pages[]={word("DISPLAY","TELA","PANTALLA"),word("IMAGE","IMAGEM","IMAGEN"),word("PERF.","DESEMP.","REND."),word("SCALE","ESCALA","ESCALA")};
  bool prev=key145(ImGuiKey_PageUp,ImGuiKey_GamepadL1)||key145(ImGuiKey_Q),next=key145(ImGuiKey_PageDown,ImGuiKey_GamepadR1)||key145(ImGuiKey_E);
  for(int i=0;i<4;i++){float x=327.f+i*90;c.text(pages[i],x,100,11,page145==i?GOLD145:GREY145);if(page145==i)c.line(x,120,x+78,120,RED145,3);if(click&&c.hit(x-4,93,88,32)){page145=i;selected145=0;click=false;}}
  if(prev||next){page145=(page145+(prev?3:1))%4;selected145=0;}
