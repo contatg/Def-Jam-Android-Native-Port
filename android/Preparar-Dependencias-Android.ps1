@@ -80,6 +80,12 @@ if (-not (Test-Path $androidMk)) {
 $shaderTarget = Join-Path $vendor "shaderc"
 $shaderLib = Join-Path $shaderTarget "lib\arm64-v8a\libshaderc.a"
 if (-not (Test-Path $shaderLib)) {
+    $header = Get-ChildItem -LiteralPath $shaderSource -Recurse -File -Filter "shaderc.h" |
+        Where-Object { $_.Directory.Name -eq "shaderc" -and (Test-Path (Join-Path $_.Directory.FullName "shaderc.hpp")) } |
+        Sort-Object { $_.FullName.Length } | Select-Object -First 1
+    if (!$header) { throw "shaderc.h and shaderc.hpp missing under $shaderSource" }
+    $builtInclude = $header.Directory.FullName
+    Write-Host "Shaderc headers: $builtInclude"
     Write-Host "Compilando shaderc arm64 a partir do NDK $NdkVersion..."
     Push-Location $shaderSource
     try {
@@ -118,7 +124,6 @@ print("Validated shaderc archive:", count(out), "members")
         Pop-Location
     }
     $builtLib = Join-Path $shaderSource "obj/local/arm64-v8a/libshaderc_combined.a"
-    $builtInclude = Join-Path $shaderSource "include\shaderc"
     if (-not (Test-Path $builtLib)) { throw "shaderc compilou, mas nao achei $builtLib" }
     if (-not (Test-Path (Join-Path $builtInclude "shaderc.h"))) { throw "Headers do shaderc nao encontrados." }
     New-Item -ItemType Directory -Force -Path (Split-Path $shaderLib), (Join-Path $shaderTarget "include") | Out-Null
