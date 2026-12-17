@@ -1,4 +1,6 @@
 ﻿param(
+    [switch]$XbeOnly,
+    [switch]$FetchDependencies,
     [Parameter(Mandatory = $true)][string]$DataDir,
     [ValidateSet("Debug", "Release")][string]$Variant = "Debug",
     [switch]$Regenerate
@@ -13,18 +15,20 @@ $xbe = Join-Path $extracted "default.xbe"
 if (-not (Test-Path $xbe)) {
     throw "Nao achei $xbe. DataDir deve conter extracted\default.xbe."
 }
-python (Join-Path $repo "scripts\verify-dump.py") $extracted
+$verifyArgs = @()
+if ($XbeOnly) { $verifyArgs += "--xbe-only" }
+python (Join-Path $repo "scripts\verify-dump.py") @verifyArgs $extracted
 if ($LASTEXITCODE) { throw "O dump nao corresponde a versao USA suportada." }
 
 $gameLink = Join-Path $repo "game"
-if (-not (Test-Path $gameLink)) {
+if (!$XbeOnly -and -not (Test-Path $gameLink)) {
     New-Item -ItemType Junction -Path $gameLink -Target $extracted | Out-Null
 }
 $env:DEFJAM_DATA = (Resolve-Path $DataDir).Path
 
 $dispatch = Join-Path $repo "src\recomp\gen\recomp_dispatch.c"
 if ($Regenerate -or -not (Test-Path $dispatch)) {
-    & (Join-Path $repo "scripts\analyze.ps1") -DataDir $DataDir
+    & (Join-Path $repo "scripts\analyze.ps1") -DataDir $DataDir -XbeOnly:$XbeOnly
     if ($LASTEXITCODE) { throw "A analise falhou." }
     & (Join-Path $repo "scripts\recomp.ps1")
     if ($LASTEXITCODE) { throw "A recompilacao falhou." }
@@ -82,10 +86,11 @@ try {
         $gradleExecutable142 = $gradleCommand142.Source
     }
     $gradleArguments142 = @(
-        "--offline", "--no-daemon", "--max-workers=1",
+        "--no-daemon", "--max-workers=1",
         "-Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8",
         "-PdefjamNdkVersion=$ndkVersion", $task
     )
+    if (!$FetchDependencies) { $gradleArguments142 = @("--offline") + $gradleArguments142 }
     $nativeLog142 = Join-Path $repo ("logs\android-build-"+(Get-Date -Format "yyyyMMdd-HHmmss-fff")+".log")
     & (Join-Path $androidDir "Test-NativeBuild142.ps1") -LogDirectory (Join-Path $repo "logs\runner142")
     & (Join-Path $androidDir "Invoke-NativeBuild142.ps1") `

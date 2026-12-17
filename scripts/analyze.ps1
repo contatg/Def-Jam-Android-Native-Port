@@ -3,6 +3,7 @@
 .NOTES     Steps: xbe_parser -> disasm -> func_id -> abi_analysis [-> ghidra_naming if -Ghidra]. Outputs copied to $DataDir\analysis.
 #>
 param(
+    [switch]$XbeOnly,
     [string]$DataDir = $(if ($env:DEFJAM_DATA) { $env:DEFJAM_DATA } else { $(Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) "defjam") }),
     [switch]$Ghidra,
     [string]$ToolkitDir = ""
@@ -11,7 +12,9 @@ $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $tk = if ($ToolkitDir) { (Resolve-Path $ToolkitDir).Path } else { Join-Path $repo "tools\xboxrecomp" }
 $xbe = Join-Path $DataDir "extracted\default.xbe"
-python (Join-Path $PSScriptRoot "verify-dump.py") (Join-Path $DataDir "extracted"); if ($LASTEXITCODE) { throw "dump check failed" }
+$verifyArgs = @()
+if ($XbeOnly) { $verifyArgs += "--xbe-only" }
+python (Join-Path $PSScriptRoot "verify-dump.py") @verifyArgs (Join-Path $DataDir "extracted"); if ($LASTEXITCODE) { throw "dump check failed" }
 New-Item -ItemType Directory -Force (Join-Path $tk "game_files") | Out-Null
 Copy-Item $xbe (Join-Path $tk "game_files\default.xbe") -Force
 python (Join-Path $PSScriptRoot "pipeline-state.py") begin-analysis --toolkit $tk

@@ -89,3 +89,18 @@ adjusts A, B, the menu D-pad and bottom ENTER/START separately. Apply these valu
 then Save the editor. Cancel leaves the saved layout intact. The wrench stays
 reachable at at least 25% opacity. When a physical Android gamepad connects,
 gameplay touch controls hide; the wrench remains. Disconnecting restores touch.
+
+## Experimental build from the executable alone
+
+For the Android test branch, put the supported Xbox USA executable in
+`C:\Games\DefJamFFNY-data\extracted\default.xbe` outside the checkout.
+With the prerequisites above and Python Capstone installed, run from the repo root:
+
+```powershell
+.\android\Compilar-DefJam-Android.ps1 -DataDir "C:\Games\DefJamFFNY-data" -XbeOnly -FetchDependencies -Regenerate -Variant Release
+```
+
+The explicit switch verifies executable size and SHA-256 only. Leave it out for
+full dump validation. The game still requires its original assets on the phone.
+Omit -FetchDependencies when Gradle dependencies are cached. See ANDROID-POSE-TEST.md
+for local signing. A fresh debug keystore cannot update a differently signed APK.
