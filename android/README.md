@@ -41,7 +41,7 @@ The supplied launcher image is referenced by both legacy and adaptive Android ic
 ## Game data and controls
 
 The device data root stays `/storage/emulated/0/DefJamFFNY`. Place the extracted game in its `game`
-subdirectory using your existing installation procedure. Allow storage access in the launcher.
+subdirectory using your existing installation procedure. Allow file access on first launch.
 Use the wrench icon to edit controls in menus or during a fight. Pause with START before editing.
 Control layouts, button mappings and existing saves remain compatible with previous builds.
 
@@ -65,27 +65,39 @@ Test those stages on the intended device and report the actual log and version.
 
 ## About and setup
 
-The launcher has a read-only **About / Setup guide** button with Android port
-maintainer contatg, the GitHub project link, version, full folder
-instructions and bundled third-party notices. Attribution is compiled into the app
-and has no editing option. A modified/recompiled APK can still change its contents.
-See [phone setup](../ANDROID-SETUP.md) for the complete disc-extraction guide.
+See [credits](../CREDITS.md) for the Android maintainer and third-party notices.
+See [phone setup](../SETUP.md) for the complete disc-extraction guide.
 
 ## Release label
 
-Version 1.0 is an experimental pre-release. It requires your own original Xbox game data.
+Android 1.5 uses build 138. It requires your own original Xbox game data.
 
 
 ## On-device ISO import and touch editor
 
-Use **Import Xbox ISO** in the launcher for a local original Xbox ISO/XISO.
+When the game is missing, the app opens the importer for a local original Xbox ISO/XISO.
 The importer accepts the supported USA executable, extracts into the fixed
-`DefJamFFNY/game` location and preserves saves/settings. See `ANDROID-SETUP.md`.
+`DefJamFFNY/game` location and preserves saves/settings. See `SETUP.md`.
 The ISO stays on the phone; there is no upload or game download.
 
-The launcher keeps one touch-editor shortcut. Select each custom button to adjust
+Use the in-game controls editor. Select each custom button to adjust
 its size and opacity; the D-pad remains grouped. **Menu buttons** in that editor
 adjusts A, B, the menu D-pad and bottom ENTER/START separately. Apply these values,
 then Save the editor. Cancel leaves the saved layout intact. The wrench stays
 reachable at at least 25% opacity. When a physical Android gamepad connects,
 gameplay touch controls hide; the wrench remains. Disconnecting restores touch.
+
+## Experimental build from the executable alone
+
+For the Android test branch, put the supported Xbox USA executable in
+`C:\Games\DefJamFFNY-data\extracted\default.xbe` outside the checkout.
+With the prerequisites above and Python Capstone installed, run from the repo root:
+
+```powershell
+.\android\Compilar-DefJam-Android.ps1 -DataDir "C:\Games\DefJamFFNY-data" -XbeOnly -FetchDependencies -Regenerate -Variant Release
+```
+
+The explicit switch verifies executable size and SHA-256 only. Leave it out for
+full dump validation. The game still requires its original assets on the phone.
+Omit -FetchDependencies when Gradle dependencies are cached. See ANDROID-POSE-TEST.md
+for local signing. A fresh debug keystore cannot update a differently signed APK.

@@ -3,6 +3,10 @@ plugins {
 }
 
 def vendor = file("../vendor")
+def androidBuildNumber = 138
+// Use a local, external signing configuration when provided. Preserve protocol build 138.
+def signingPath = System.getenv("DEFJAM_KEYSTORE")
+def releaseCode = (project.findProperty("defjamVersionCode") ?: androidBuildNumber).toInteger()
 
 android {
     namespace "org.defjamffny.android"
@@ -14,19 +18,31 @@ android {
         applicationId "org.defjamffny.android"
         minSdk 29
         targetSdk 34
-        versionCode 148
-        versionName "1.4"
+        versionCode releaseCode
+        versionName "1.5"
         ndk { abiFilters "arm64-v8a" }
         externalNativeBuild {
             cmake {
-                arguments "-DANDROID_STL=c++_shared", "-DDEFJAM_BUILD_GAME=ON"
+                arguments "-DANDROID_STL=c++_shared", "-DDEFJAM_BUILD_GAME=ON",
+                          "-DFFNY_ANDROID_BUILD_NUMBER=${androidBuildNumber}",
+                          "-DXBOXRECOMP_CONTIG_MB=192", "-DXBOXRECOMP_RAM_REPORT_MB=128"
                 cFlags "-O2"
                 cppFlags "-O2"
-                targets "main", "SDL3-shared", "main_hook", "hook_impl", "defjam_fg34", "defjam_lsfg27"
+                targets "main", "SDL3-shared", "main_hook", "hook_impl"
             }
         }
     }
 
+    signingConfigs {
+        if (signingPath) {
+            localRelease {
+                storeFile file(signingPath)
+                storePassword System.getenv("DEFJAM_STORE_PASSWORD")
+                keyAlias System.getenv("DEFJAM_KEY_ALIAS")
+                keyPassword System.getenv("DEFJAM_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         debug {
             debuggable true
@@ -35,7 +51,7 @@ android {
         }
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            signingConfig (signingPath ? signingConfigs.localRelease : signingConfigs.debug)
             externalNativeBuild { cmake { arguments "-DCMAKE_BUILD_TYPE=Release" } }
         }
     }

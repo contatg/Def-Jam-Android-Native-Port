@@ -59,14 +59,6 @@ void defjam_sched_settings_ready(void) {
         snprintf(value,sizeof value,"%d",on25?recomp_settings_get("vksched","swap_images25",0):0);setenv("DEFJAM_SWAP_IMAGES25",value,1);
     }
     setenv("DEFJAM_KERNEL_LOG26",recomp_settings_get("vksched","kernel_log26",0)?"1":"0",1);
-    int engine39 = recomp_settings_get("graphics", "fg_engine39", 0);
-    setenv("DEFJAM_FRAMEGEN39", engine39 == 2 ? "2" : engine39 == 1 ? "1" : "0", 1);
-    fprintf(stderr, "[FG39] selected engine=%d (0=off, 1=Win-FG, 2=Lossless); Win-FG in combat, LSFG in menus, cutscenes and combat\n", engine39);
-    {char value[24];const char *keys[]={"lsfg27_flow","lsfg27_fp16","lsfg27_gpu_budget_us","lsfg30_multiplier","lsfg30_refresh","lsfg32_height","lsfg27_budget_guard","lsfg27_warmup_samples","lsfg27_budget_retry_s","lsfg33_slow_guard"};
-     const char *envs[]={"DEFJAM_LSFG27_FLOW","DEFJAM_LSFG27_FP16","DEFJAM_LSFG27_GPU_BUDGET","DEFJAM_LSFG30_MULTIPLIER","DEFJAM_LSFG30_REFRESH","DEFJAM_LSFG32_HEIGHT","DEFJAM_LSFG27_BUDGET_GUARD","DEFJAM_LSFG27_WARMUP","DEFJAM_LSFG27_BUDGET_RETRY","DEFJAM_LSFG33_SLOW_GUARD"};const int defaults[]={25,0,4000,2,60,480,1,60,45,1};
-     for(unsigned j=0;j<sizeof(keys)/sizeof(keys[0]);j++){snprintf(value,sizeof value,"%d",recomp_settings_get("graphics",keys[j],defaults[j]));setenv(envs[j],value,1);}
-     fprintf(stderr,"[LSFG38-HANDOFF] multiplier=%s output_hz=%s; private snapshots use the LSFG height limit\n",getenv("DEFJAM_LSFG30_MULTIPLIER"),getenv("DEFJAM_LSFG30_REFRESH"));}
-
     defjam_power25_init();
     int cap=recomp_settings_get("vksched","present_limit",-1);
     const char *launch=getenv("DEFJAM_FPS_LIMIT");

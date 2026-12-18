@@ -1,8 +1,9 @@
 package org.defjamffny.android;
 
 final class OnlineMenuState {
-    static final String DEFAULT_SERVER="";
-    static final String NA_SERVER="";
+    static final String DEFAULT_SERVER="play.defjam.online";
+    static final String NA_SERVER="na.defjam.online";
+    static final String WEST_SERVER="west.defjam.online";
     static final int CONNECTION=0,LOBBY=1,ROOM=2,VOTE=3,STARTING=4,CREATE=5,JOIN=6;
     static boolean linked(int state){return state==4||state==6;}
     static int page(int state,boolean room,int phase){
@@ -21,7 +22,7 @@ final class OnlineMenuState {
         if(address==null||address.trim().isEmpty())return true;
         String host=address.trim().toLowerCase(java.util.Locale.ROOT);int colon=host.indexOf(':');if(colon>=0)host=host.substring(0,colon);
         if(host.endsWith("."))host=host.substring(0,host.length()-1);
-        return host.equals("play.defjam.online")||host.equals("49.12.78.32")||host.equals("na.defjam.online")||host.equals("5.161.206.134");
+        return host.equals("play.defjam.online")||host.equals("49.12.78.32")||host.equals("na.defjam.online")||host.equals("5.161.206.134")||host.equals("west.defjam.online")||host.equals("5.78.214.178");
     }
     static int roomMode(boolean hidden,boolean passwords){return !hidden?0:passwords?1:2;}
     static boolean validServer(String s){

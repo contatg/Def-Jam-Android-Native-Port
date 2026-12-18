@@ -33,7 +33,6 @@ public final class DefJamActivity extends SDLActivity {
     private VirtualControlsView controls;
     private ControlsEditorPanel editor;
     private OnlinePanel online;
-    private OnlineNamePrompt129 onlineNamePrompt;
     private VoiceChat133 voice133;
     private OnlineMenuEntry137 menuEntry137;
     private static native int nativeOnlineEntryState137();
@@ -202,19 +201,16 @@ public final class DefJamActivity extends SDLActivity {
             }
             // Returning to a live room must not rename, reset or reconnect it.
             if(nativeOnlineSession()){
-                openOnlineWithName129("Player");
+                openOnlineWithName129(OnlineAccount133.gameName());
                 return;
             }
-            ZeroTier148.enter(this,()->openOnlineWithName129(ZeroTier148.name(this)));
+            OnlineAccount133.enter(this, () -> openOnlineWithName129(OnlineAccount133.gameName()));
         } catch(UnsatisfiedLinkError unavailable){
             android.widget.Toast.makeText(this,UiText.t("Online native module is unavailable in this APK."),android.widget.Toast.LENGTH_SHORT).show();
         }
     }
     private boolean openOnlineWithName129(String player){
-        android.content.SharedPreferences p=getSharedPreferences("online",0);
-        String host=OnlineMenuState.endpoint(p.getBoolean("custom_relay_enabled114",false),p.getString("server",""),p.getString("relay_region133","eu"));
-        if(host.isEmpty()){ZeroTier148.show(this,null);return false;}
-        if(!nativeOpenOnline(host,player)){
+        if(!nativeOpenOnline(OnlineMenuState.DEFAULT_SERVER, player)){
             android.widget.Toast.makeText(this,UiText.t("Open Online from the game's main menu."),android.widget.Toast.LENGTH_SHORT).show();
             return false;
         }
@@ -249,9 +245,16 @@ public final class DefJamActivity extends SDLActivity {
         @Override public void run() {
             if (fpsView != null) {
                 try {
-                    reportRuntime123();fpsView.update(nativeFrameStats());
-                } catch (UnsatisfiedLinkError ignored) { }
-                hudHandler.postDelayed(this, 500);
+                    reportRuntime123();
+                    float[] sample=nativeFrameStats();
+                    if(sample!=null && sample.length>=6 && sample[0]<=0)
+                        sample[0]=nativeGetFps();
+                    fpsView.update(sample);
+                } catch (UnsatisfiedLinkError unavailable) {
+                    try { fpsView.update(new float[]{nativeGetFps(),0,0,0,0,0}); }
+                    catch (UnsatisfiedLinkError ignored) { }
+                }
+                hudHandler.postDelayed(this, 250);
             }
         }
     };
@@ -330,14 +333,55 @@ public final class DefJamActivity extends SDLActivity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
+    // SDL 3.4.16 queues setWindowStyle(false) immediately after setContentView.
+    // Its UI-thread resize wait would block the first layout. Apply directly
+    // on the UI thread and preserve SDL's normal native-thread resize handshake.
+    @Override protected boolean sendCommand(int command, Object data) {
+        if (command != COMMAND_CHANGE_WINDOW_STYLE) return super.sendCommand(command, data);
+        if (Looper.myLooper() != Looper.getMainLooper())
+            return super.sendCommand(command, Integer.valueOf(1));
+        fitGameWindow();
+        return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void fitGameWindow() {
+        android.view.Window window = getWindow();
+        android.view.WindowManager.LayoutParams attrs = window.getAttributes();
+        int cutout = Build.VERSION.SDK_INT >= 30
+                ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        int flags = (attrs.flags | android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                & ~android.view.WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN;
+        if (attrs.layoutInDisplayCutoutMode != cutout || attrs.flags != flags) {
+            attrs.layoutInDisplayCutoutMode = cutout;
+            attrs.flags = flags;
+            window.setAttributes(attrs);
+        }
+        mFullscreenModeActive = true;
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+        View decor = window.getDecorView();
+        if (decor.isAttachedToWindow()) hideBars();
+        else decor.post(restoreFullscreen);
+    }
+
+    private final Runnable restoreFullscreen = () -> {
+        if (!isFinishing() && !isDestroyed() && getWindow().getDecorView().isAttachedToWindow())
+            hideBars();
+    };
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (!mBrokenLibraries) fitGameWindow();
+    }
+
     @Override protected void onCreate(Bundle state) {
         CrashReport35.install(this);
         UiText.setLanguage(configuredString("ui_language", "en"));
         forceLandscape();
         new File(root(), "game").mkdirs();
         super.onCreate(state);
-        OnlineAccount133.init(this,true); // local JNI/voice callback bridge only; community HTTP is disabled
-        ZeroTier148.migrate(this);
+        OnlineAccount133.init(this,true);
         voice133=new VoiceChat133(this);
         menuEntry137=new OnlineMenuEntry137(this);
         touchIdle.reset(android.os.SystemClock.uptimeMillis());
@@ -360,8 +404,8 @@ public final class DefJamActivity extends SDLActivity {
         {
             fpsView = new FrameHudView(this);
             fpsView.setVisibility(showFps?View.VISIBLE:View.GONE);
-            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(205), dp(54), Gravity.TOP | Gravity.RIGHT);
-            p.setMargins(0, dp(10), 0, 0); addContentView(fpsView, p); hudHandler.post(fpsUpdate);
+            addContentView(fpsView, fpsLayout(0, 0));
+            hudHandler.post(fpsUpdate);
         }
         installQuickBar();
         online = new OnlinePanel(this);
@@ -465,7 +509,16 @@ public final class DefJamActivity extends SDLActivity {
 
     private static native void nativeOpenPort145();
     private static native int nativeGraphicsState145(int legacyHud,int language);
-    private int graphicsHudPosition145=-1;
+    private int graphicsHudLayout = -1;
+    private FrameLayout.LayoutParams fpsLayout(int position, int style) {
+        int gravity = Gravity.TOP | (position == 1 ? Gravity.CENTER_HORIZONTAL
+                : position == 2 ? Gravity.LEFT : Gravity.RIGHT);
+        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
+                dp(style==2 ? 108 : style==1 ? 100 : 88), dp(style==2 ? 34 : style==1 ? 29 : 21), gravity);
+        int edge = dp(6);
+        layout.setMargins(edge, edge, edge, 0);
+        return layout;
+    }
     public void openPortMenu145(){
         if(editor!=null||isFinishing())return;
         touchIdle.reset(android.os.SystemClock.uptimeMillis());releaseStart();
@@ -478,13 +531,13 @@ public final class DefJamActivity extends SDLActivity {
         String[] labels={"Resolução interna","Formato da tela","","Sincronização vertical","","","","","","","","Filtro anisotrópico","","","","Pré-carregar shaders","Sincronização Vulkan","Pacotes de textura","Upscaling / geração de quadros"};
         if(!UiText.isPortuguese())labels=UiText.isSpanish()?new String[]{"Resolución","Formato","","VSync","","","","","","","","Filtro anisotrópico","","","","Precarga de shaders","Sincronización Vulkan","Texturas","Escala / generación de cuadros"}:new String[]{"Render resolution","Aspect ratio","","VSync","","","","","","","","Anisotropic filtering","","","","Shader preloading","Vulkan synchronization","Texture packs","Upscaling / frame generation"};
         StringBuilder changed=new StringBuilder();for(int i=0;i<labels.length;i++)if((mask&(1<<i))!=0)changed.append("• ").append(labels[i]).append("\n");
-        android.app.AlertDialog choice148=PortUi.dialog(this).setTitle(ZeroTier148.tr("Restart the game?","Reiniciar o jogo?","¿Reiniciar el juego?"))
-            .setMessage(changed+ZeroTier148.tr("\nThese settings are saved and require a restart. Restarting ends the current match.","\nEssas opções foram salvas e precisam reiniciar o jogo para entrar em efeito. Reiniciar encerra a partida atual.","\nLas opciones se guardaron y requieren reiniciar. Reiniciar termina la partida actual."))
-            .setPositiveButton(ZeroTier148.tr("Restart now","Reiniciar agora","Reiniciar ahora"),(d,w)->{
+        android.app.AlertDialog choice148=PortUi.dialog(this).setTitle(UiText.tr("Restart the game?","Reiniciar o jogo?","¿Reiniciar el juego?"))
+            .setMessage(changed+UiText.tr("\nThese settings are saved and require a restart. Restarting ends the current match.","\nEssas opções foram salvas e precisam reiniciar o jogo para entrar em efeito. Reiniciar encerra a partida atual.","\nLas opciones se guardaron y requieren reiniciar. Reiniciar termina la partida actual."))
+            .setPositiveButton(UiText.tr("Restart now","Reiniciar agora","Reiniciar ahora"),(d,w)->{
                 android.content.Intent launch=new android.content.Intent(this,LauncherActivity.class);
                 launch.putExtra("restart_game148",true);launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 startActivity(launch);finish();
-            }).setNegativeButton(ZeroTier148.tr("Later","Depois","Después"),null).setOnDismissListener(d->restartDialog148=false).create();
+            }).setNegativeButton(UiText.tr("Later","Depois","Después"),null).setOnDismissListener(d->restartDialog148=false).create();
         choice148.show();
         choice148.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).requestFocus();
         choice148.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextColor(PortUi.GOLD);
@@ -496,16 +549,17 @@ public final class DefJamActivity extends SDLActivity {
             if((state&512)!=0){releaseStart();if(controls!=null)controls.releaseAll();if(menuControls!=null)menuControls.releaseAll();}
             if((state>>>12)!=0)showGraphicsRestart148(state>>>12);
             if((state&256)!=0&&editor==null)openControlsEditor();
-            if((state&1024)!=0)startActivity(new android.content.Intent(this,FramegenActivity29.class));
             if(fpsView==null)return;
             int visibility=(state&1)!=0&&editor==null?View.VISIBLE:View.GONE;
             if(fpsView.getVisibility()!=visibility)fpsView.setVisibility(visibility);
-            int position=(state>>1)&3;
-            if(position!=graphicsHudPosition145){
-                graphicsHudPosition145=position;
-                int gravity=Gravity.TOP|(position==1?Gravity.CENTER_HORIZONTAL:position==2?Gravity.LEFT:Gravity.RIGHT);
-                FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(205),dp(54),gravity);
-                lp.setMargins(0,dp(10),0,0);fpsView.setLayoutParams(lp);
+            int layout = state & 0x1e;
+            if (layout != graphicsHudLayout) {
+                graphicsHudLayout = layout;
+                int style=(layout >>> 3)&3;
+                fpsView.setStyle(style);
+                fpsView.setLayoutParams(fpsLayout((layout >>> 1)&3,style));
+                fpsView.requestLayout();
+                fpsView.invalidate();
             }
         }catch(UnsatisfiedLinkError ignored){}
     }
@@ -538,7 +592,7 @@ public final class DefJamActivity extends SDLActivity {
         }
         if (controls != null) controls.setVisibility(View.VISIBLE);
         quickBar.setVisibility(View.VISIBLE); quickBar.bringToFront();
-        if (fpsView != null) { fpsView.setVisibility(View.VISIBLE); fpsView.bringToFront(); }
+        if (fpsView != null) fpsView.bringToFront();
         touchIdle.reset(android.os.SystemClock.uptimeMillis());appliedInputMode = -1; updateInputMode();
         hideBars();
     }
@@ -570,6 +624,7 @@ public final class DefJamActivity extends SDLActivity {
         touchIdle.reset(android.os.SystemClock.uptimeMillis());
         refreshGamepadVisibility();
         forceLandscape();
+        if (!mBrokenLibraries) fitGameWindow();
         hudHandler.postDelayed(this::forceLandscape, 250);
     }
 
@@ -577,7 +632,6 @@ public final class DefJamActivity extends SDLActivity {
         OnlineAccount133.gameForeground(false);
         if(menuEntry137!=null)menuEntry137.hide();
         if(voice133!=null)voice133.pause();
-        if(onlineNamePrompt!=null&&!OnlineAccount133.isSigningIn())onlineNamePrompt.dismiss();
         activityPaused=true;
         if(powerPolicy25!=null)powerPolicy25.reset();
         monitorState(true);
@@ -594,7 +648,6 @@ public final class DefJamActivity extends SDLActivity {
     @Override protected void onDestroy() {
         if(menuEntry137!=null){menuEntry137.destroy();menuEntry137=null;}
         if(voice133!=null)voice133.destroy();
-        if(onlineNamePrompt!=null)onlineNamePrompt.dismiss();
         if(online!=null)online.destroy();
         if (inputManager != null) inputManager.unregisterInputDeviceListener(padListener);
         hudHandler.removeCallbacksAndMessages(null); fpsView = null;
@@ -607,7 +660,7 @@ public final class DefJamActivity extends SDLActivity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) { touchIdle.reset(android.os.SystemClock.uptimeMillis());appliedInputMode=-1;updateInputMode();hideBars(); }
+        if (focused) { touchIdle.reset(android.os.SystemClock.uptimeMillis());appliedInputMode=-1;updateInputMode();fitGameWindow(); }
         else {
             touchIdle.reset(android.os.SystemClock.uptimeMillis());
             releaseStart();

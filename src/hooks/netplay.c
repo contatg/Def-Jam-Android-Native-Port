@@ -35,12 +35,18 @@
 #include "host.h"
 #if defined(__ANDROID__)
 #include "android_netplay.h"
+#include "ffny_android_protocol.h"
+#include "guest_window.h"
+#include "netplay_check.h"
+#include "detmath/detmath.h"
 #include "online_delay126.h"
 #include "online_wait128.h"
 #include "platform/android_hitch.h"
 #include "platform/android_sched.h"
 #include <sys/socket.h>
+#include <sys/resource.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <sys/time.h>
 #include <netdb.h>
 #include <unistd.h>
@@ -158,13 +164,11 @@ void netplay_crowd_update(void) { sub_00081170(); }
 #define T_PLAYERS     0x1D
 #define T_RANKED      0x1E      /* the ranked queue (relays since build 15) */
 #define T_QUEUE       0x1F
-/* Native Android adaptation of the numbered HELLO / CAPS transport from
- * ffny-online tree ff3b5c8434d653a40d836aad0b78633d60715819, build 31.
- * This is a pinned source protocol compatibility level, not the APK version
- * or the result of the PC updater. Never copy a server's latest number here. */
-#define NETPLAY_PROTOCOL_SOURCE_BUILD132 31u
+/* Official lobby packets. The custom relay uses 0x20/0x21 for private rooms. */
+#define T_DEVICE_ID 0x30
 #define T_CAPS132     0x20
 #define CAPS_ROLLBACK132 2u
+#define CAPS_REPLY_GRACE_MS 2000
 #define TICKET_LEN    16        /* RANKED: the account service's one-time ticket */
 
 /* DATA payloads between the game copies (opaque to the relay) */
@@ -172,7 +176,7 @@ void netplay_crowd_update(void) { sub_00081170(); }
 #define P_GAMEACK     2     /* guest -> host */
 #define P_LIVEPAD     3     /* u32 sequence, 18 bytes XBOX_GAMEPAD */
 #define P_STEPS       4     /* u32 match, u32 last step, u8 count, count x 32 bytes */
-#define P_HASH        5     /* u32 match, u32 step, u32 hash */
+#define P_HASH        5     /* match, step, hash and optional diagnostics (netplay_check.h) */
 #define P_RTT         6     /* hub: u32 START seed, u16 this PC's ping to the relay in ms */
 #define LOCKSTEP_VERSION 4     /* 3: builds 19-20, rollback on; 4: build 21, rollback off again, reclaim on */
 
@@ -227,6 +231,8 @@ static struct {
     volatile LONG relay_caps132; /* -1 until a public relay answers; atomic cross-thread */
     ULONGLONG caps_sent132;
     int caps_tries132;
+    int device_tries, device_ack;
+    ULONGLONG device_sent;
     int slot;                       /* this client's slot in its room */
     char status[192];
     /* session */
@@ -255,7 +261,7 @@ static struct {
     uint32_t in_tag[MAXP][RING];    /* step + 1 (0 = empty) */
     uint32_t in_match[MAXP][RING];
     HANDLE arrived;
-    uint32_t local_hash[16][3], remote_hash[16][3];   /* match, step, hash */
+    NetCheck local_hash[16], remote_hash[16];
     int desync;
     uint32_t desync_step;
     struct { uint32_t which, count; } seeds[32];
@@ -296,7 +302,8 @@ static struct {
     uint8_t used_pred[MAXP][RING];      /* 1: a prediction */
     uint32_t final_step;                /* every step up to this one ran on the real entries */
     uint32_t updates;                   /* game updates since the match's reference copy */
-    uint32_t hash_at[RING], hash_tag[RING], hash_sent;
+    NetCheck hash_at[RING];
+    uint32_t hash_sent;
     int rb_on, rb_ref_due, resim, predicting;
     int rb_fought;                      /* the phase word said "fighting" in this match */
     int peer_rb[MAXP];                  /* each position rolls back (its P_RTT says so) */
@@ -417,7 +424,13 @@ static void send_raw(const uint8_t *b, int len)
 static void send_hello(void)
 {
     uint8_t b[64];
-    int n = header(b, T_HELLO), len = (int)strlen(N.name);
+    int len = (int)strlen(N.name);
+    if (project_server_endpoint(N.server_text)) {
+        size_t n = N.lobby ? ffny_android_lobby_hello(b, N.name, (size_t)len, 0) : 0;
+        if (n) send_raw(b, (int)n);
+        return;
+    }
+    int n = header(b, T_HELLO);
     b[n++] = N.lobby ? 2 : N.creating ? 0 : 1;
     memset(b + n, 0, 6);
     if (!N.lobby && !N.creating) memcpy(b + n, N.room, 6);
@@ -425,22 +438,24 @@ static void send_hello(void)
     memcpy(b + n, N.build, 8); n += 8;
     b[n++] = (uint8_t)len;
     memcpy(b + n, N.name, (size_t)len); n += len;
-    if (project_server_endpoint(N.server_text)) {
-        /* The public relay's numbered HELLO extension, after the full name.
-         * Keep the existing profile fingerprint and room-code bytes intact. */
-        put32(b + n, NETPLAY_PROTOCOL_SOURCE_BUILD132); n += 4;
-    }
     send_raw(b, n);
 }
 
 static void netplay_send_caps132(void)
 {
     uint8_t b[18];
-    int n = header(b, T_CAPS132);
+    ffny_android_caps_packet(b, N.token);
+    send_raw(b, sizeof(b));
+}
+
+static void send_partner_device_id(void)
+{
+    uint8_t id[16], b[6 + 8 + 17];
+    if (!android_online_device_id(id)) return;
+    int n = header(b, T_DEVICE_ID);
     memcpy(b + n, N.token, 8); n += 8;
-    /* Ordinary rooms only. Do not claim King of the Hill/watch support. */
-    put32(b + n, 0); n += 4;
-    send_raw(b, n);
+    ffny_android_device_body(b + n, id);
+    send_raw(b, n + 17);
 }
 
 static void send_token_only(uint8_t type, uint32_t extra, int with_extra)
@@ -469,6 +484,8 @@ static void request(uint8_t type, const uint8_t *body, int len)
     uint8_t b[sizeof(N.pend)];
     int n;
     if (!N.lobby || !N.have_token || len < 0 || len > (int)sizeof(b) - 14) return;
+    if (project_server_endpoint(N.server_text) &&
+        (type == T_CREATE_PRIVATE || type == T_JOIN_PRIVATE || type == T_RANKED)) return;
     n = header(b, type);
     memcpy(b + n, N.token, 8); n += 8;
     if (len) memcpy(b + n, body, (size_t)len);
@@ -569,7 +586,7 @@ static void lose_peer(const char *why)
 }
 
 /* The hub match is over for this PC: tell the server and go back to the room. */
-/* The contiguous window's use (64 MiB: textures, vertex data, rollback's audio arena) at a match's
+/* The contiguous window's use (textures, vertex data, rollback's audio arena) at a match's
  * start and end: when it runs dry the game draws with buffers it did not get (white blocks, the
  * announcer word sheet). Reports from build 19 showed it full at a second match's start. */
 extern uint32_t xbox_ContiguousLiveBytes(void);
@@ -578,6 +595,11 @@ static void log_contiguous(const char *when)
 {
     fprintf(stderr, "[MEM] contiguous memory %s: %.1f MB in use, %.1f MB reached\n", when,
             xbox_ContiguousLiveBytes() / 1048576.0, xbox_ContiguousAllocatedBytes() / 1048576.0);
+#if defined(__ANDROID__)
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) == 0)
+        fprintf(stderr, "[MEM] Android peak RSS %s: %ld KiB\n", when, usage.ru_maxrss);
+#endif
 }
 
 static void end_hub_match(const char *why)
@@ -629,29 +651,39 @@ static void check_hashes(void)
     int i, j;
     for (i = 0; i < 16; i++)
         for (j = 0; j < 16; j++) {
-            if (!N.local_hash[i][1] || N.local_hash[i][0] != N.remote_hash[j][0] ||
-                N.local_hash[i][1] != N.remote_hash[j][1])
+            const NetCheck *local = &N.local_hash[i];
+            NetCheck *remote = &N.remote_hash[j];
+            if (!local->step || local->match != remote->match || local->step != remote->step)
                 continue;
-            if (N.local_hash[i][2] != N.remote_hash[j][2]) {
+            if (local->hash != remote->hash) {
                 if (!N.desync) {
                     N.desync = 1;
-                    N.desync_step = N.local_hash[i][1];
+                    N.desync_step = local->step;
                     fprintf(stderr, "[NETPLAY] desync in match %08X at step %u (local %08X, remote %08X)\n",
-                            N.local_hash[i][0], N.local_hash[i][1], N.local_hash[i][2], N.remote_hash[j][2]);
+                            local->match, local->step, local->hash, remote->hash);
+                    if (remote->has_parts) {
+                        char detail[700];
+                        netcheck_parts_text(detail, sizeof(detail), local, remote, N.fighters, N.players);
+                        fprintf(stderr, "[NETPLAY] desync detail: %s\n", detail);
+                        if (netcheck_fields_text(detail, sizeof(detail), local, remote, N.fighters))
+                            fprintf(stderr, "[NETPLAY] desync fields: %s\n", detail);
+                    }
                     toast(8000, "The games went out of sync: this match won't count.");
 #if defined(__ANDROID__)
                     InterlockedExchange(&N.lockstep, 0);
                     InterlockedExchange(&N.stop, 1);
                     InterlockedExchange(&N.state, NETPLAY_FAILED);
                     assign_input(0); SetEvent(N.arrived);
-                    set_status("Crossplay desync: disconnected. This fight is now offline.");
+                    set_status("Online desync: disconnected. This fight is now offline.");
 #endif
                 }
-            } else if (++g_hash_matches % 10 == 0) {
-                fprintf(stderr, "[NETPLAY] in step: %u checksums compared and equal (match %08X, step %u)\n",
-                        g_hash_matches, N.local_hash[i][0], N.local_hash[i][1]);
+            } else {
+                ++g_hash_matches;
+                if (g_hash_matches == 1 || g_hash_matches % 10 == 0)
+                    fprintf(stderr, "[NETPLAY] in step: %u checksums compared and equal (match %08X, step %u)\n",
+                            g_hash_matches, local->match, local->step);
             }
-            N.remote_hash[j][1] = 0;    /* compared */
+            remote->step = 0;    /* compared */
         }
 }
 
@@ -680,6 +712,17 @@ static int agreed_delay(void)
             required,d,d>0?d*1000.0/60:0.0,extended);
     if(d>0&&required>d)fprintf(stderr,"[NETDELAY126] latency exceeds agreed budget; older peers or very high RTT can still stall lockstep\n");
     return d;
+}
+
+/* A hub match only starts rollback if every participant agreed to it. */
+static int match_uses_rollback(void)
+{
+    if (!rollback_wanted()) return 0;
+    if (!N.lobby) return 1;
+    if (!N.delay_fixed) return 0;
+    for (int i = 0; i < N.players; ++i)
+        if (!N.peer_rb[i]) return 0;
+    return 1;
 }
 
 static void on_data(int from, const uint8_t *p, int len)
@@ -738,17 +781,17 @@ static void on_data(int from, const uint8_t *p, int len)
             if (N.delay_fixed && had < 0) send_rtt();   /* it may still be waiting for ours */
         }
         break;
-    case P_HASH:
-        if (len >= 13) {
+    case P_HASH: {
+        NetCheck incoming;
+        if (netcheck_unpack(p, len, &incoming)) {
             EnterCriticalSection(&g_cs);
-            memmove(N.remote_hash[1], N.remote_hash[0], sizeof(N.remote_hash[0]) * 15);
-            N.remote_hash[0][0] = get32(p + 1);
-            N.remote_hash[0][1] = get32(p + 5);
-            N.remote_hash[0][2] = get32(p + 9);
+            memmove(&N.remote_hash[1], &N.remote_hash[0], sizeof(N.remote_hash[0]) * 15);
+            N.remote_hash[0] = incoming;
             check_hashes();
             LeaveCriticalSection(&g_cs);
         }
         break;
+    }
     }
 }
 
@@ -1023,7 +1066,7 @@ static void on_start(const uint8_t *b, int len)
     N.reported = N.fighting_seen = 0;
     LeaveCriticalSection(&g_cs);
     reset_remote_pads();
-    fprintf(stderr, "[NETPLAY] START: seed %08X, type %d, rules %d, venue %d, %d players, this PC is player %d\n",
+    fprintf(stderr, "[NETPLAY] START: seed %08X, type %d, rules %d, venue %d, %d players, local slot %d\n",
             seed, m.type, m.rules, m.venue, count, pos + 1);
     become_connected();
     automatch_request(&m);
@@ -1032,7 +1075,7 @@ static void on_start(const uint8_t *b, int len)
 /* Code 10 collides between the bundled private-room extension and the public
  * relay's newer ErrUpdateRequired. Only an authenticated private-room request
  * on a non-project endpoint can be a password refusal. HELLO has no password. */
-static void netplay_relay_error132(int code)
+static void netplay_relay_error132(int code, const uint8_t *message, size_t message_len)
 {
     static const char *const why[] = { "", "No room with that code.", "That room is full.",
         "The other player has a different version of the game.", "That name is not allowed.",
@@ -1042,8 +1085,11 @@ static void netplay_relay_error132(int code)
         "Not possible here: not in a room, or already in one." };
     const char *text = code >= 1 && code <= 9 ? why[code] : "The server refused the request.";
     int state = np_load(&N.state), private_password, recoverable;
+    int partner = project_server_endpoint(N.server_text);
     if (state == NETPLAY_FAILED || state == NETPLAY_OFF) return;
     EnterCriticalSection(&g_cs);
+    int negotiating_caps = partner && state == NETPLAY_CONNECTING && N.have_token;
+    char rejection[128];
     if (code == 7 && N.lobby && N.have_token && state != NETPLAY_CONNECTING) {
         /* Preserve reconnection after a relay restart. A refusal of that fresh
          * HELLO is terminal, so this cannot loop forever without a WELCOME. */
@@ -1061,10 +1107,25 @@ static void netplay_relay_error132(int code)
         return;
     }
     private_password = code == 10 && N.lobby && N.have_token &&
-        state != NETPLAY_CONNECTING && !project_server_endpoint(N.server_text) &&
+        state != NETPLAY_CONNECTING && !partner &&
         N.pend_len >= 14 && (N.pend[5] == T_CREATE_PRIVATE || N.pend[5] == T_JOIN_PRIVATE);
     if (code == 10) text = private_password ? "Private room: password missing or incorrect." :
-        "Server requires an updated compatible online client. This Android port is not accepted.";
+        "Update the app to connect to this relay.";
+    if (code == 11 && partner)
+        text = "This installation already has an active online session.";
+    if (code == 14 && partner) {
+        static const char unsupported[] = "platform not supported";
+        if (message_len == sizeof unsupported - 1 && !memcmp(message, unsupported, message_len))
+            text = "This relay does not support the Android platform.";
+        else if (state == NETPLAY_CONNECTING && !negotiating_caps)
+            text = "FFNY Online has not enabled Android on this relay yet.";
+        else {
+            snprintf(rejection, sizeof(rejection),
+                     "FFNY Online refused Android build %u (CAPS 0x%08X, error 14).",
+                     (unsigned)FFNY_ANDROID_BUILD_NUMBER, FFNY_ANDROID_CAPS);
+            text = rejection;
+        }
+    }
     recoverable = N.lobby && N.have_token && state != NETPLAY_CONNECTING &&
         (code == 1 || code == 2 || code == 3 || code == 8 || code == 9 || private_password);
     if (recoverable && code == 9 && N.roomv.in_room && N.pend_len &&
@@ -1097,8 +1158,11 @@ static void netplay_relay_error132(int code)
         set_status("%s", text);
     }
     fprintf(stderr, "[NETREJECT132] code=%d stage=%s action=%s retries_stopped=1 cooldown_ms=%d: %s\n",
-        code, state == NETPLAY_CONNECTING ? "hello" : "session", recoverable ? "room-error" : "failed",
+        code, negotiating_caps ? "caps" : state == NETPLAY_CONNECTING ? "hello" : "session", recoverable ? "room-error" : "failed",
         !recoverable && (code == 6 || code == 10) ? 60000 : 0, text);
+    if (partner && code == 14 && message_len)
+        fprintf(stderr, "[NETREJECT132] relay=%s reply=%.*s\n",
+                N.server_text, (int)message_len, (const char *)message);
 }
 
 static int netplay_retry_blocked132(const char *server)
@@ -1115,6 +1179,13 @@ static int netplay_retry_blocked132(const char *server)
     return 1;
 }
 
+static void enter_lobby(void)
+{
+    set_status("In the lobby of %s.", N.server_text);
+    InterlockedExchange(&N.state, NETPLAY_LOBBY);
+    netplay_lobby_list(0xFF);
+}
+
 static void on_packet(const uint8_t *b, int len)
 {
     /* A late WELCOME/START must not resurrect a rejected session. */
@@ -1124,13 +1195,23 @@ static void on_packet(const uint8_t *b, int len)
     switch (b[5]) {
     case T_WELCOME:
         if (len >= 6 + 8 + 1 + 6) {
+            if (N.lobby && N.have_token) break; /* a repeat can arrive during CAPS */
             memcpy(N.token, b + 6, 8);
             N.have_token = 1;
             if (N.lobby) {
                 if (np_load(&N.state) == NETPLAY_CONNECTING) {
-                    InterlockedExchange(&N.state, NETPLAY_LOBBY);
-                    set_status("In the lobby of %s.", N.server_text);
-                    netplay_lobby_list(0xFF);
+                    if (project_server_endpoint(N.server_text)) {
+                        netplay_send_caps132();
+                        N.caps_tries132 = 1;
+                        N.caps_sent132 = GetTickCount64();
+                        N.device_tries = 0;
+                        N.device_sent = 0;
+                        N.device_ack = 0;
+                        set_status("Waiting for FFNY Online to confirm Android build %u.",
+                                   (unsigned)FFNY_ANDROID_BUILD_NUMBER);
+                    } else {
+                        enter_lobby();
+                    }
                 }
                 break;
             }
@@ -1181,12 +1262,22 @@ static void on_packet(const uint8_t *b, int len)
             on_data(from, b + 7, len - 7);
         }
         break;
+    case T_DEVICE_ID:
+        if (N.lobby && N.have_token && len >= 7 && b[6] == 0 &&
+            project_server_endpoint(N.server_text)) N.device_ack = 1;
+        break;
     case T_CAPS132:
         if (N.lobby && N.have_token && len >= 10 && project_server_endpoint(N.server_text)) {
             LONG caps = (LONG)(get32(b + 6) & 0x7FFFFFFFu);
             if (InterlockedExchange(&N.relay_caps132, caps) != caps)
                 fprintf(stderr, "[NETCAP132] relay_caps=%08X rollback_allowed=%d; ordinary code rooms retained\n",
                     (unsigned)caps, !!(caps & CAPS_ROLLBACK132));
+            if (np_load(&N.state) == NETPLAY_CONNECTING) {
+                send_partner_device_id();
+                N.device_tries = 1;
+                N.device_sent = GetTickCount64();
+                enter_lobby();
+            }
         }
         break;
     case T_PONG:
@@ -1213,7 +1304,10 @@ static void on_packet(const uint8_t *b, int len)
         if (N.lobby) on_start(b + 6, len - 6);
         break;
     case T_ERROR:
-        if (len >= 7) netplay_relay_error132(b[6]);
+        if (len >= 7) {
+            size_t message_len = len >= 8 && b[7] <= len - 8 ? b[7] : 0;
+            netplay_relay_error132(b[6], message_len ? b + 8 : NULL, message_len);
+        }
         break;
     }
 }
@@ -1293,7 +1387,7 @@ static DWORD WINAPI net_thread(LPVOID unused)
         /* A terminal rejection stops all HELLO, pending, ping and match traffic.
          * Stop still joins this worker; retrying requires an explicit new Start. */
         if (np_load(&N.state) == NETPLAY_FAILED) { Sleep(20); continue; }
-        if (np_load(&N.state) == NETPLAY_CONNECTING) {
+        if (np_load(&N.state) == NETPLAY_CONNECTING && !N.have_token) {
             if (now - N.hello_sent >= 500) { send_hello(); N.hello_sent = now; }
             if (now - N.started > 10000) {
                 InterlockedExchange(&N.state, NETPLAY_FAILED);
@@ -1305,7 +1399,7 @@ static DWORD WINAPI net_thread(LPVOID unused)
             }
         }
         if (np_load(&N.state) == NETPLAY_FAILED) continue;
-        if (N.have_token) {
+        if (N.have_token && np_load(&N.state) != NETPLAY_CONNECTING) {
             if (now - N.last_ping >= 1000) {
                 N.ping_nonce++;
                 N.last_ping = now;
@@ -1338,12 +1432,26 @@ static DWORD WINAPI net_thread(LPVOID unused)
         /* Public relay capability negotiation is separate from room requests.
          * 0x20 is the old custom relay's password-create extension: never send
          * CAPS to that relay, and never advertise King of the Hill support. */
-        if (N.lobby && N.have_token && np_load(&N.state) == NETPLAY_LOBBY &&
+        if (N.lobby && N.have_token && np_load(&N.state) == NETPLAY_CONNECTING &&
             project_server_endpoint(N.server_text) && np_load(&N.relay_caps132) < 0 &&
             now - N.caps_sent132 >= RETRY_MS) {
-            if (N.caps_tries132++ < 5) netplay_send_caps132();
-            else InterlockedExchange(&N.relay_caps132, 0);
-            N.caps_sent132 = now;
+            if (N.caps_tries132 < 5) {
+                ++N.caps_tries132;
+                netplay_send_caps132();
+                N.caps_sent132 = now;
+            } else if (now - N.caps_sent132 >= CAPS_REPLY_GRACE_MS) {
+                set_status("FFNY Online did not confirm CAPS for Android build %u.",
+                           (unsigned)FFNY_ANDROID_BUILD_NUMBER);
+                InterlockedExchange(&N.state, NETPLAY_FAILED);
+                continue;
+            }
+        }
+        if (N.lobby && N.have_token && np_load(&N.state) != NETPLAY_CONNECTING &&
+            !N.device_ack && N.device_tries < 5 &&
+            project_server_endpoint(N.server_text) && now - N.device_sent >= RETRY_MS) {
+            send_partner_device_id();
+            ++N.device_tries;
+            N.device_sent = now;
         }
         /* Hub: our ping for this START, until the match is under way. */
         if (N.lobby && N.match_live && !N.match_seen && now - N.last_rtt_sent >= 100)
@@ -1401,21 +1509,18 @@ static int project_server_endpoint(const char *server)
     memcpy(host, server, n); host[n] = 0;
     if (n && host[n - 1] == '.') host[n - 1] = 0;
     return !_stricmp(host, PROJECT_SERVER_NAME) || !_stricmp(host, PROJECT_SERVER_ADDRESS) ||
-        !_stricmp(host,"na.defjam.online") || !_stricmp(host,"5.161.206.134");
+        !_stricmp(host,"na.defjam.online") || !_stricmp(host,"5.161.206.134") ||
+        !_stricmp(host,"west.defjam.online") || !_stricmp(host,"5.78.214.178");
 }
 
 static int netplay_relay_allows_rollback132(void)
 {
-    LONG caps = np_load(&N.relay_caps132);
-    return !project_server_endpoint(N.server_text) || (caps >= 0 && (caps & CAPS_ROLLBACK132));
+    /* The public relay preview only implements the standard lockstep rooms. */
+    return !project_server_endpoint(N.server_text);
 }
 
 static int resolve(const char *server)
 {
-#if defined(__ANDROID__)
-    /* Own-server only. No DNS lookup/fallback to the previous public service. */
-    if(!server||!*server||project_server_endpoint(server)){fprintf(stderr,"[ZEROTIER148] own server address required; previous service disabled\n");return -1;}
-#endif
     char host[128], port[16];
     const char *colon = strrchr(server, ':');
     struct addrinfo hints, *res = NULL;
@@ -1429,31 +1534,19 @@ static int resolve(const char *server)
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
-    if (getaddrinfo(host, port, &hints, &res) || !res) {
-        /* The project's server by its address when its name does not resolve (a resolver that
-         * still remembers the name as missing, or a DNS outage). */
-        res = NULL;
-        char canonical133[128];snprintf(canonical133,sizeof canonical133,"%s",host);
-        size_t length133=strlen(canonical133);if(length133&&canonical133[length133-1]=='.')canonical133[length133-1]=0;
-        const char *fallback133=(!_stricmp(canonical133,"na.defjam.online")||!_stricmp(canonical133,"5.161.206.134"))?"5.161.206.134":PROJECT_SERVER_ADDRESS;
-        if (!project_server_endpoint(host) || getaddrinfo(fallback133, port, &hints, &res) || !res)
-            return -1;
-        fprintf(stderr, "[NETPLAY] %s did not resolve; using %s\n", host, fallback133);
+    if (getaddrinfo(host, port, &hints, &res) || !res) return -1;
+    /* Also exclude official relay IPs reached through an alias in private mode. */
+    char address[INET_ADDRSTRLEN];
+    const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)res->ai_addr;
+    if (!inet_ntop(AF_INET, &ipv4->sin_addr, address, sizeof(address)) ||
+        (!project_server_endpoint(server) && project_server_endpoint(address))) {
+        freeaddrinfo(res);
+        return -1;
     }
     memcpy(&N.server, res->ai_addr, res->ai_addrlen);
     N.server_len = (int)res->ai_addrlen;
     freeaddrinfo(res);
     return 0;
-}
-
-/* Same pinned PC source profile used by numbered HELLO. Build26+ hashes
- * the four little-endian build bytes too; omitting them isolates LIST/WHO. */
-static void netplay_profile_fingerprint135(uint8_t out[8])
-{
-    uint32_t h1=2166136261u,h2;const char*v;
-    for(v=DEFJAM_NETPLAY_PC_PROFILE;*v;v++)h1=(h1^(uint8_t)*v)*16777619u;
-    for(int k=0;k<4;k++)h1=(h1^(uint8_t)(NETPLAY_PROTOCOL_SOURCE_BUILD132>>(8*k)))*16777619u;
-    h2=mix32(h1^LOCKSTEP_VERSION);put32(out,h1);put32(out+4,h2);
 }
 
 static int start(const char *server, const char *name, int creating, const char *room, int delay, int lobby)
@@ -1470,6 +1563,11 @@ static int start(const char *server, const char *name, int creating, const char 
     InitOnceExecuteOnce(&g_once, init_once, NULL, NULL);
     netplay_stop();
     if (!server || !*server) { InterlockedExchange(&N.state, NETPLAY_FAILED); set_status("Enter the server address first."); return -1; }
+    if (!lobby && project_server_endpoint(server)) {
+        InterlockedExchange(&N.state, NETPLAY_FAILED);
+        set_status("Join the FFNY Online lobby to use a room code.");
+        return -1;
+    }
     if (netplay_retry_blocked132(server)) return -1;
     snprintf(N.server_text, sizeof(N.server_text), "%s", server);
     snprintf(N.name, sizeof(N.name), "%s", name && *name ? name : "Player");
@@ -1490,10 +1588,7 @@ static int start(const char *server, const char *name, int creating, const char 
     h2 = mix32(h1 ^ LOCKSTEP_VERSION);
     put32(N.build, h1); put32(N.build + 4, h2); // retain private legacy relay profile
     if(project_server_endpoint(N.server_text)){
-        netplay_profile_fingerprint135(N.build);
-        fprintf(stderr,"[NETPROFILE135] PC source=%s build=%u rules=%u fingerprint=%02X%02X%02X%02X%02X%02X%02X%02X; discovery profile aligned, gameplay crossplay unverified\n",
-            DEFJAM_NETPLAY_PC_PROFILE,NETPLAY_PROTOCOL_SOURCE_BUILD132,LOCKSTEP_VERSION,
-            N.build[0],N.build[1],N.build[2],N.build[3],N.build[4],N.build[5],N.build[6],N.build[7]);
+        ffny_android_fingerprint(N.build, 0);
     }
     N.have_token = 0;
     InterlockedExchange(&N.relay_caps132, -1);
@@ -1516,7 +1611,11 @@ static int start(const char *server, const char *name, int creating, const char 
     N.start_seed = 0;
     N.match_count = 0;
     LeaveCriticalSection(&g_cs);
-    if (resolve(server)) { InterlockedExchange(&N.state, NETPLAY_FAILED); set_status("Cannot find the server %s.", server); return -1; }
+    if (resolve(server)) {
+        InterlockedExchange(&N.state, NETPLAY_FAILED);
+        set_status("Cannot connect to %s.", server);
+        return -1;
+    }
     if(np_load(&s_mobile_cancel)!=cancel_generation){set_status("Online connection cancelled.");return -1;}
     N.sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (N.sock == INVALID_SOCKET) { InterlockedExchange(&N.state, NETPLAY_FAILED); set_status("No network socket."); return -1; }
@@ -1530,7 +1629,9 @@ static int start(const char *server, const char *name, int creating, const char 
         closesocket(N.sock); N.sock = INVALID_SOCKET;
         InterlockedExchange(&N.state, NETPLAY_FAILED); set_status("Cannot reach this relay."); return -1;
     }
-    fprintf(stderr,"[NETPLAY] experimental Android ARM64 / PC profile %s, protocol1 rules4; numbered HELLO protocol source31 (Android fork, not PC updater); crossplay not certified\n", DEFJAM_NETPLAY_PC_PROFILE);
+    if (project_server_endpoint(N.server_text))
+        fprintf(stderr, "[NETPLAY] FFNY Online Android build=%u platform=%u caps=0x%08X\n",
+                (unsigned)FFNY_ANDROID_BUILD_NUMBER, FFNY_ANDROID_PLATFORM, FFNY_ANDROID_CAPS);
 #endif
     InterlockedExchange(&N.stop,0);
     if(np_load(&s_mobile_cancel)!=cancel_generation){closesocket(N.sock);N.sock=INVALID_SOCKET;return -1;}
@@ -1721,6 +1822,7 @@ void netplay_lobby_ranked(int fighter)
 {
     HANDLE h;
     if (!N.lobby || !N.have_token) return;
+    if (project_server_endpoint(N.server_text)) return;
     EnterCriticalSection(&g_cs);
     if (N.queue_state != NETQUEUE_NONE && N.queue_state != NETQUEUE_REFUSED) {
         LeaveCriticalSection(&g_cs);
@@ -1851,9 +1953,9 @@ void netplay_on_result(uint32_t winners, uint32_t losers, uint32_t code)
         if (winners & (1u << i)) { n += snprintf(json + n, sizeof(json) - n, "%s%d", first ? "" : ",", i); first = 0; }
     n += snprintf(json + n, sizeof(json) - n, "],\"draw\":%s}", (code & 4u) ? "true" : "false");
     if (n >= (int)sizeof(json)) return;
-    fprintf(stderr, "[NETPLAY] match result: winners 0x%X, code 0x%X; reporting it when signed in\n",
+    fprintf(stderr, "[NETPLAY] match result: winners 0x%X, code 0x%X\n",
             (unsigned)winners, (unsigned)code);
-    account_report_match(json);
+    if (project_server_endpoint(N.server_text)) account_report_match(json);
 }
 
 void netplay_sync_point(void)
@@ -2007,16 +2109,41 @@ int netplay_in_fight(void) { return MEM32(G_MATCH_PHASE) == 1u; }
 
 /* ---- the game's hooks ------------------------------------------------------------ */
 
-static uint32_t fighter_hash(void)
+static uint32_t guest_hash_words(uint32_t address, size_t size)
 {
-    static const uint32_t fields[] = { 0x30, 0x44, 0x48, 0x4C, 0x54, 0x350 };
     uint32_t h = 2166136261u;
-    int slot;
-    unsigned i;
-    for (slot = 0; slot < (N.fighters > N.players ? N.fighters : N.players); slot++)
-        for (i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
-            h = (h ^ MEM32(ACTORS + (uint32_t)slot * STRIDE + fields[i])) * 16777619u;
+    for (size_t offset = 0; offset < size; offset += sizeof(uint32_t))
+        h = (h ^ MEM32(address + offset)) * 16777619u;
     return h;
+}
+
+static void capture_hash(uint32_t step, uint32_t crowd)
+{
+    NetCheck *check = &N.hash_at[step % RING];
+    int fighters = N.fighters > N.players ? N.fighters : N.players;
+    memset(check, 0, sizeof(*check));
+    check->match = N.match;
+    check->step = step;
+    check->hash = 2166136261u;
+    check->has_parts = check->has_extra = 1;
+    for (int slot = 0; slot < fighters && slot < NETCHECK_SLOTS; ++slot) {
+        uint32_t part = 2166136261u;
+        for (unsigned i = 0; i < NETCHECK_FIELDS; ++i) {
+            uint32_t v = MEM32(ACTORS + (uint32_t)slot * STRIDE + netcheck_field[i]);
+            check->fields[slot][i] = v;
+            part = (part ^ v) * 16777619u;
+            check->hash = (check->hash ^ v) * 16777619u;
+        }
+        check->parts[slot] = part;
+    }
+    check->parts[4] = guest_hash_words(0x003BFC70u, 4u * 0x88u);
+    check->shared = guest_hash_words(0x0039C0E0u, 0x88u);
+    check->time_scale = MEM32(0x00349764u);
+    check->parts[5] = (check->shared ^ check->time_scale) * 16777619u;
+    check->match_gen = guest_hash_words(0x003C1400u, 0x88u);
+    for (unsigned i = 0; i < NETCHECK_GENS; ++i)
+        check->gens[i] = guest_hash_words(netcheck_gen[i], 0x88u);
+    check->crowd = crowd;
 }
 
 /* The checksums of steps up to `upto` (the state each one started from), once they are final. */
@@ -2024,17 +2151,16 @@ static void send_hashes(uint32_t upto)
 {
     uint32_t t;
     for (t = N.hash_sent + 1; t <= upto; t++) {
-        uint8_t p[13];
-        uint32_t h;
-        if (t % HASH_EVERY || N.hash_tag[t % RING] != t + 1) continue;
-        h = N.hash_at[t % RING];
+        uint8_t p[NETCHECK_LEN_FULL];
+        const NetCheck *check = &N.hash_at[t % RING];
+        if (t % HASH_EVERY || check->match != N.match || check->step != t) continue;
         EnterCriticalSection(&g_cs);
-        memmove(N.local_hash[1], N.local_hash[0], sizeof(N.local_hash[0]) * 15);
-        N.local_hash[0][0] = N.match; N.local_hash[0][1] = t; N.local_hash[0][2] = h;
+        memmove(&N.local_hash[1], &N.local_hash[0], sizeof(N.local_hash[0]) * 15);
+        N.local_hash[0] = *check;
         check_hashes();
         LeaveCriticalSection(&g_cs);
-        p[0] = P_HASH; put32(p + 1, N.match); put32(p + 5, t); put32(p + 9, h);
-        send_data(p, 13);
+        int len = netcheck_pack(p, sizeof(p), P_HASH, check);
+        if (len) send_data(p, len);
     }
     if (upto > N.hash_sent) N.hash_sent = upto;
 }
@@ -2093,7 +2219,9 @@ void netplay_on_match_start(void)
     N.final_step = N.hash_sent = N.updates = 0;
     N.rb_on = N.rb_ref_due = N.resim = N.predicting = N.rb_fought = 0;
     memset(N.used_tag, 0, sizeof(N.used_tag));
-    memset(N.hash_tag, 0, sizeof(N.hash_tag));
+    memset(N.hash_at, 0, sizeof(N.hash_at));
+    memset(N.local_hash, 0, sizeof(N.local_hash));
+    g_hash_matches = 0;
     memset(N.snap, 0, sizeof(N.snap));
     LeaveCriticalSection(&g_cs);
     rollback_reset();
@@ -2102,7 +2230,8 @@ void netplay_on_match_start(void)
      * first step, and the others waited for it until they gave up (seen on The Pit, whose load is
      * the longest). */
     fight_input();
-    fprintf(stderr, "[NETPLAY] match %08X starts in lockstep (%d players, delay %d)\n", N.match, N.players, N.delay);
+    fprintf(stderr, "[NETPLAY] match %08X round %u starts (%d players, delay %d)\n",
+            N.match, (unsigned)N.match_count, N.players, N.delay);
     if(N.lobby){
         int required128=0,extended128=0;
         online_delay126(N.peer_rtt,N.peer_rb,N.peer_delay126,N.players,&required128,&extended128);
@@ -2288,6 +2417,21 @@ static void crowd_reset(uint32_t arena)
             with_text ? "the game's restart" : "field by field");
 }
 
+static size_t crowd_record_bytes(uint32_t records, uint32_t count)
+{
+    uint32_t end;
+    if (records >= GUEST_WINDOW_LO && records < GUEST_WINDOW_HI)
+        end = GUEST_WINDOW_HI;
+    else if (records >= 0x1000u && records < 0x04000000u)
+        end = 0x04000000u;
+    else
+        return 0;
+    uint64_t bytes = (uint64_t)count * 0x34u;
+    if (bytes > 0x4000u) bytes = 0x4000u;
+    uint32_t available = end - records;
+    return (size_t)(bytes < available ? bytes : available);
+}
+
 static void netwait126_record(int peer,ULONGLONG ms,uint32_t step)
 {
     static ULONGLONG epoch,total[MAXP],max_wait[MAXP];
@@ -2310,6 +2454,7 @@ void netplay_on_step(void)
 {
     uint32_t s, target, k, need;
     ULONGLONG waited_since, last_send;
+    recomp_detmath_fenv_guard();
     fight_input();              /* also after a fight went on offline */
     if (!np_load(&N.lockstep)) {
         if (soak_depth()) {     /* tests: the soak counts steps and prepares the save states itself */
@@ -2345,9 +2490,18 @@ void netplay_on_step(void)
         static int crowd_on = -1;   /* RECOMP_ONLINE_CROWD=keep: tests compare without the restart */
         if (crowd_on < 0) crowd_on = !(getenv("RECOMP_ONLINE_CROWD") && !strcmp(getenv("RECOMP_ONLINE_CROWD"), "keep"));
         if (crowd_on) crowd_reset(g_ecx);
-        if (!N.resim && rollback_wanted()){
-            if(rollback_prepare()==0)N.rb_on=N.rb_ref_due=1;
-            else {rollback_abort131("negotiated rollback preparation failed");return;}
+        if (!N.resim) {
+            int use_rollback = match_uses_rollback();
+            fprintf(stderr, "[NETPLAY] match %08X agreed mode=%s\n",
+                    N.match, use_rollback ? "rollback" : "lockstep");
+            if (use_rollback) {
+                if (rollback_prepare() != 0) {
+                    rollback_abort131("negotiated rollback preparation failed");
+                    return;
+                }
+                N.rb_on = N.rb_ref_due = 1;
+                log_contiguous("after rollback preparation");
+            }
         }
     }
     {
@@ -2368,22 +2522,23 @@ void netplay_on_step(void)
         /* tests: the crowd's three parts, every step, to see which parts first and when */
         uint32_t hr = 2166136261u, hg = 2166136261u, hu = 2166136261u, k, recs = MEM32(0x003494E4u);
         uint32_t count = MEM32(0x003494E0u);
-        for (k = 0; recs && k < count * 0x34u && k < 0x4000u; k++) hr = (hr ^ MEM8(recs + k)) * 16777619u;
+        size_t bytes = crowd_record_bytes(recs, count);
+        for (k = 0; k < bytes; k++) hr = (hr ^ MEM8(recs + k)) * 16777619u;
         for (k = 0; k < 0x88u; k++) hg = (hg ^ MEM8(g_ecx + CROWD_MANAGER + 0xE18u + k)) * 16777619u;
         for (k = 0; k < 6u; k++) hu = (hu ^ g_crowd_gen[k]) * 16777619u;
         fprintf(stderr, "[NETPLAY] crowd parts at step %u: records %08X crowd-gen %08X global-gen %08X\n", s, hr, hg, hu);
     }
-    if (s == 1 || s == 2 || s == 60 || s == 300 || s == 900 || s == 1800) {
+    if (s == 1 || s == 2 || s % HASH_EVERY == 0) {
         /* the crowd's state, to compare between the PCs: the records, its generator, the global one */
         uint32_t h = 2166136261u, k, recs = MEM32(0x003494E4u), count = MEM32(0x003494E0u);
-        for (k = 0; recs && k < count * 0x34u && k < 0x4000u; k++) h = (h ^ MEM8(recs + k)) * 16777619u;
+        size_t bytes = crowd_record_bytes(recs, count);
+        for (k = 0; k < bytes; k++) h = (h ^ MEM8(recs + k)) * 16777619u;
         for (k = 0; k < 0x88u; k++) h = (h ^ MEM8(g_ecx + CROWD_MANAGER + 0xE18u + k)) * 16777619u;
         for (k = 0; k < 6u; k++) h = (h ^ g_crowd_gen[k]) * 16777619u;     /* the crowd's copy, not the real one */
-        fprintf(stderr, "[NETPLAY] crowd hash at step %u: %08X (%u records)\n", s, h, count);
+        if (s == 1 || s == 2 || s == 60 || s == 300 || s == 900 || s == 1800)
+            fprintf(stderr, "[NETPLAY] crowd hash at step %u: %08X (%u records)\n", s, h, count);
+        if (s % HASH_EVERY == 0) capture_hash(s, h);
     }
-    k = s % RING;
-    N.hash_at[k] = fighter_hash();      /* the state as this step starts */
-    N.hash_tag[k] = s + 1;
     if (N.resim) return;                /* a re-run: the entries are all known or predicted */
     target = s + (uint32_t)N.delay;
     k = target % RING;
@@ -2587,7 +2742,7 @@ static void rollback_crash_state(void)
         uint32_t o = MEM32(0x003A52A8u);
         int k;
         for (k = 0; k < 48 && o; k++) {
-            int sane = o >= 0x80003000u && o < 0x82A0D000u;
+            int sane = rollback_in_heap(o);
             fprintf(stderr, "[ROLLBACK]   loaded object %08X (%s)%s\n", o, rollback_page_state(o), sane ? "" : " NOT A HEAP ADDRESS");
             if (!sane) break;
             {   /* dlsym's pointers: +8 string table, +0x10 symbol count, +0x14 symbol table, +0x420 chain, +0x424 flags */

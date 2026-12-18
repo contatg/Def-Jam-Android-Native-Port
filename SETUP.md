@@ -2,7 +2,7 @@
 
 ## 1. Extract your own original disc or ISO
 
-The launcher now has **Import Xbox ISO**. Allow file access, choose a local,
+When the game is missing, the app opens the Xbox ISO importer. Grant file access, choose a local,
 uncompressed `.iso` or `.xiso`, and keep the app open until it reports completion.
 It reads XDVDFS directly, checks the supported USA executable before extraction,
 then installs the full tree into `DefJamFFNY/game`. No PC extraction is needed for
@@ -73,14 +73,9 @@ shared-storage path above; the app currently uses that fixed location.
 
 ## 3. Open the app
 
-Install the APK, allow the requested file access, and open the launcher. It must
-show **Game found**. If it says `default.xbe not found`, check the exact path,
-spelling, extraction nesting and storage permission. Finding the executable alone
-does not prove the rest of the disc was copied correctly.
+Install the APK and grant file access. With the game files in place, the app starts the game directly. If the importer opens unexpectedly, verify the path, spelling, folder nesting and storage permission. The complete extracted game is required.
 
-Start with internal resolution **1x**. Keep your existing settings and saves when
-updating. Asynchronous rendering is enabled internally; parallel vertex preparation
-is disabled. These are fixed settings, with no editing option.
+Choose the frame rate under **Options → Graphics → Display**. Keep the existing data folder and saves when updating. See the [V17 release notes](releases/v1.5-v17.md) for display and touch settings.
 
 ## Diagnostics from the phone
 

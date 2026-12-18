@@ -21,6 +21,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -64,8 +65,6 @@ public final class LauncherActivity extends Activity {
     private ChoicePill scale;
     private ChoicePill aspect;
     private ChoicePill driver;
-    private ChoicePill execution34;
-    private Button emulatorOptions36;
     private TogglePill vsync;
     private TogglePill smooth;
     private TogglePill postEffects;
@@ -103,6 +102,7 @@ public final class LauncherActivity extends Activity {
     protected void onCreate(Bundle state) {
         forceLandscape();
         super.onCreate(state);
+        CrashReport35.install(this);
         UiText.setLanguage(prefs().getString("ui_language", "en"));
         migrateFromBrokenLayout();
         if(!prefs().getBoolean("fg34_settings_migrated",false))prefs().edit().remove("lsfg27_pending").remove("lsfg27_clear_effects").putBoolean("fg34_settings_migrated",true).apply();
@@ -114,21 +114,62 @@ public final class LauncherActivity extends Activity {
         // launcher start; neither setting is exposed as an editable control.
         prefs().edit().putBoolean("async_render", true)
                 .putBoolean("parallel_vertices", false).commit();
-        showLauncher();
-        if(getIntent().getBooleanExtra("restart_game148",false)){
-            getIntent().removeExtra("restart_game148");
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->{if(!isFinishing())play();},1200);
-        }
+        prefs().edit().remove("lsfg27_pending").putBoolean("framegen",false).apply();
+        requestedAccess = state != null && state.getBoolean("requestedAccess");
+        importing = state != null && state.getBoolean("importing");
     }
 
-    @Override
-    protected void onResume() {
+    private boolean requestedAccess, importing, opening;
+    private AlertDialog startupProblem;
+    private void showStartError(boolean storage, boolean unavailable){
+        if(isFinishing() || isDestroyed() || (startupProblem!=null && startupProblem.isShowing()))return;
+        String message=storage
+            ? (unavailable ? "Abra as configurações do Android e permita o acesso aos arquivos do jogo."
+                           : "Para abrir o jogo, permita o acesso aos arquivos no Android.")
+            : "O arquivo game/default.xbe não foi encontrado em "+root()+". Confira a pasta ou importe o jogo novamente.";
+        startupProblem=new AlertDialog.Builder(this)
+            .setTitle("Def Jam").setMessage(message)
+            .setNegativeButton("Sair",(d,w)->finish())
+            .setPositiveButton("Tentar novamente",(d,w)->{
+                requestedAccess=false;
+                importing=false;
+                getWindow().getDecorView().post(this::startWhenReady);
+            })
+            .setOnCancelListener(d->finish()).show();
+    }
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("requestedAccess",requestedAccess);
+        out.putBoolean("importing",importing);
+        super.onSaveInstanceState(out);
+    }
+    @Override protected void onResume() {
         super.onResume();
+        startWhenReady();
+    }
+    private void startWhenReady(){
+        if(isFinishing() || isDestroyed() || opening)return;
+        if(startupProblem!=null && startupProblem.isShowing())return;
+        if(!hasStorage()){
+            if(requestedAccess){showStartError(true,false);return;}
+            requestedAccess=true;
+            try { askForStorage(); }
+            catch(ActivityNotFoundException | SecurityException unavailable){showStartError(true,true);}
+            return;
+        }
+        if(!new File(root(),"game/default.xbe").isFile()){
+            if(importing){showStartError(false,false);return;}
+            importing=true;
+            startActivity(new Intent(this,IsoImportActivity.class));
+            return;
+        }
+        opening=true;
         CrashReport35.collect(this);
-        forceLandscape();
-        if(hasStorage())OnlineArtInstaller.hideLegacy(this,root());
-        if (driver != null) showLauncher();
-        GitHubUpdates.onLauncherResume(this);
+        OnlineArtInstaller.hideLegacy(this,root());
+        if(getIntent().getBooleanExtra("restart_game148",false)){
+            getIntent().removeExtra("restart_game148");
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                ()->{if(!isFinishing()&&!isDestroyed())play();},1200);
+        } else play();
     }
 
     private void migrateFromBrokenLayout() {
@@ -347,7 +388,6 @@ public final class LauncherActivity extends Activity {
 
     private void showLauncher() {
         binding = true;
-        if(hasStorage()&&prefs().getBoolean("lsfg27_pending",false)&&gamePid27()==0)applyLsfgPending27();
         SharedPreferences p = prefs();
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.HORIZONTAL);
@@ -362,17 +402,13 @@ public final class LauncherActivity extends Activity {
         TextView badge = text("CONTATG  /  ANDROID ARM64", 9, GOLD, true);
         badge.setLetterSpacing(.10f);
         hero.addView(badge);
-        TextView title = text("DEF JAM", 36, Color.WHITE, true);
-        title.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
-        title.setLetterSpacing(-0.02f);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
+        ImageView artwork = new ImageView(this);
+        artwork.setImageResource(R.drawable.ic_launcher_art);
+        artwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        artwork.setContentDescription("Def Jam: Fight for NY");
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(156));
         tp.topMargin = dp(6);
-        hero.addView(title, tp);
-        TextView build = text("FIGHT FOR NY", 15, GOLD, true);
-        build.setLetterSpacing(.12f);
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, -2);
-        bp.topMargin = dp(2);
-        hero.addView(build, bp);
+        hero.addView(artwork, tp);
         TextView edition = text("Android Native Port", 11, MUTED, false);
         LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(-1, -2);
         ep.topMargin = dp(10);
@@ -403,11 +439,6 @@ public final class LauncherActivity extends Activity {
         pp.topMargin = dp(8);
         launchActions.addView(play, pp);
         play.setOnClickListener(v -> play());
-        emulatorOptions36=button(lsfgText27("Emulator options","Opções do emulador","Opciones del emulador"),false);
-        LinearLayout.LayoutParams emulatorParams=new LinearLayout.LayoutParams(-1,dp(42));emulatorParams.topMargin=dp(6);
-        launchActions.addView(emulatorOptions36,emulatorParams);
-        emulatorOptions36.setVisibility(savedEmulatorMode(p)?View.VISIBLE:View.GONE);
-        emulatorOptions36.setOnClickListener(v->HakuXOptions36.show(this));
         Button importIso = button("Extract Xbox ISO", false);
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1, dp(48)); ip.topMargin = dp(8);
         launchActions.addView(importIso, ip);
@@ -424,27 +455,19 @@ public final class LauncherActivity extends Activity {
 
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
-        right.addView(text("READY TO FIGHT", 25, Color.WHITE, true));
-        right.addView(text(lsfgText27("Choose how to run the game and configure frame generation.","Escolha como executar o jogo e configure a geração de quadros.","Elige cómo ejecutar el juego y configurar la generación de fotogramas."),11,MUTED,false));
 
         language=spinner("English","Português (Brasil)","Español");
         language.setSelection(UiText.languageIndex());
         LinearLayout general = card("Preferences", "Graphics: original game Options > Graphics.");
         general.addView(row("Language", language));
         addCard(right, general);
-        LinearLayout modes34=card(lsfgText27("Execution mode","Modo de execução","Modo de ejecución"),lsfgText27("Choose the native port or the built-in hakuX emulator.","Escolha o port nativo ou o emulador hakuX integrado.","Elige el port nativo o el emulador hakuX integrado."));
-        execution34=spinner(lsfgText27("Native Vulkan","Nativo Vulkan","Nativo Vulkan"),lsfgText27("hakuX · emulator","hakuX · emulador","hakuX · emulador"));
-        execution34.setSelection(savedEmulatorMode(p)?1:0);
-        modes34.addView(row(lsfgText27("Mode","Modo","Modo"),execution34));
-        addCard(right,modes34);
-        addFramegenCard29(right);
         LinearLayout languages37=card(lsfgText27("Story subtitles and mods","Legendas da História e mods","Subtítulos de Historia y mods"),lsfgText27("Choose subtitles and translator-made language packs.","Escolha as legendas e pacotes de idioma de tradutores.","Elige subtítulos y paquetes de idioma de traductores."));
         Button manage37=button(lsfgText27("Manage subtitles and mods","Gerenciar legendas e mods","Gestionar subtítulos y mods"),false);
         languages37.addView(manage37);manage37.setOnClickListener(v->{if(!hasStorage()){askForStorage();return;}Subtitles37.show(this,root(),()->gamePid27()==0);});addCard(right,languages37);
 
         LinearLayout tools = card("Quick access", "Everything you need before entering the game.");
         Button compatibility136 = button("Fix Mali / PowerVR", false);
-        Button account133 = button("ZeroTier / Online", false);
+        Button account133 = button(UiText.tr("FFNY Online / Discord", "FFNY Online / Discord", "FFNY Online / Discord"), false);
         Button reports35 = button(lsfgText27("Error reports","Relatórios de erro","Informes de error"), false);
         Button about = button("About / Updates", false);
         Button[] toolButtons = {compatibility136, account133, reports35, about};
@@ -456,7 +479,7 @@ public final class LauncherActivity extends Activity {
             tools.addView(tool, item);
         }
         compatibility136.setOnClickListener(v -> GpuCompatibility136.show(this));
-        account133.setOnClickListener(v -> ZeroTier148.show(this, null));
+        account133.setOnClickListener(v -> OnlineAccount133.show(this));
         reports35.setOnClickListener(v -> CrashReport35.show(this));
         about.setOnClickListener(v -> showAbout());
         addCard(right, tools);
@@ -515,6 +538,18 @@ public final class LauncherActivity extends Activity {
         LinearLayout.LayoutParams sr = new LinearLayout.LayoutParams(0, -1, .64f);
         sr.leftMargin = dp(20);
         screen.addView(scroll, sr);
+        // Keep import, mods, driver selection and reports accessible after leaving a game.
+        Button settings = button(lsfgText27("Settings","Configurações","Ajustes"),false);
+        launchActions.addView(settings,new LinearLayout.LayoutParams(-1,dp(44)));
+        scroll.setVisibility(View.GONE);
+        screen.setGravity(Gravity.CENTER);
+        navigation.getLayoutParams().width = dp(310);
+        ((LinearLayout.LayoutParams)navigation.getLayoutParams()).weight = 0;
+        settings.setOnClickListener(v -> {
+            boolean expand = scroll.getVisibility() != View.VISIBLE;
+            scroll.setVisibility(expand ? View.VISIBLE : View.GONE);
+            navigation.setLayoutParams(new LinearLayout.LayoutParams(expand ? 0 : dp(310),-1,expand ? .36f : 0f));
+        });
         setContentView(screen);
 
         binding = false;
@@ -530,12 +565,6 @@ public final class LauncherActivity extends Activity {
     private static String lsfgText27(String en,String pt,String es) {
         return UiText.isPortuguese()?pt:UiText.isSpanish()?es:en;
     }
-    private void addFramegenCard29(LinearLayout parent) {
-        LinearLayout c=card(lsfgText27("Frame generation","Geração de quadros","Generación de cuadros"),"Win-FG v37 / Lossless Scaling");
-        Button open=button(lsfgText27("Configure frame generation","Configurar geração de quadros","Configurar generación de cuadros"),false);
-        c.addView(open);open.setOnClickListener(v->{if(!hasStorage()){askForStorage();return;}startActivity(new Intent(this,FramegenActivity29.class));});addCard(parent,c);
-    }
-
     /** 0=stopped, positive=our game PID, -1=unknown; never target another UID. */
     private int gamePid27() {
         try {
@@ -549,55 +578,7 @@ public final class LauncherActivity extends Activity {
             return 0;
         }catch(RuntimeException unavailable){return -1;}
     }
-    private boolean applyLsfgPending27() {
-        if(!prefs().getBoolean("lsfg27_pending",false))return true;
-        int pid=gamePid27();
-        if(pid>0)return true; // Resume existing match with its original settings; retain pending changes.
-        if(pid<0){lsfgFailure27(lsfgText27("Close the game before applying","Feche o jogo antes de aplicar","Cierra el juego antes de aplicar"));return false;}
-        try {
-            LsfgSettings27.save(root(),new LsfgSettings27.State(prefs().getInt("fg_engine39_pending",0),prefs().getInt("lsfg27_flow",25),prefs().getInt("lsfg30_multiplier",2),prefs().getInt("lsfg30_refresh",60)),prefs().getBoolean("lsfg27_clear_effects",false));
-            if(!prefs().edit().remove("lsfg27_pending").remove("lsfg27_clear_effects").commit())throw new java.io.IOException("Could not confirm launcher preferences");
-            return true;
-        }catch(Exception error){lsfgFailure27(error.getMessage());return false;}
-    }
-    private void showLsfgRestart27(boolean online,boolean playAfter) {
-        new AlertDialog.Builder(this).setTitle(lsfgText27("Restart the game?","Reiniciar o jogo?","¿Reiniciar el juego?"))
-            .setMessage(lsfgText27(
-                "Frame generation settings need a new game session. Restarting ends the current match.",
-                "A geração de quadros precisa de uma nova sessão. Reiniciar encerra a partida atual.",
-                "La generación de fotogramas necesita una nueva sesión. Reiniciar termina la partida actual."))
-            .setPositiveButton(lsfgText27("Restart now","Reiniciar agora","Reiniciar ahora"),(d,w)->{
-                int pid=gamePid27();if(pid<0){lsfgFailure27("Close the game and try again");return;}
-                if(pid>0)android.os.Process.killProcess(pid);
-                waitForLsfgRestart27(online,true,0);
-            }).setNegativeButton(lsfgText27("Later","Depois","Después"),(d,w)->{if(playAfter)launchConfigured27(online);}).show();
-    }
-    private void waitForLsfgRestart27(boolean online,boolean playAfter,int attempts) {
-        if(isFinishing())return;
-        if(gamePid27()==0) {
-            if(applyLsfgPending27()){showLauncher();if(playAfter)play(online);}
-            return;
-        }
-        if(attempts>=30){lsfgFailure27("Close the game and try again");return;}
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->waitForLsfgRestart27(online,playAfter,attempts+1),50);
-    }
-    private void lsfgFailure27(String detail) {
-        Toast.makeText(this,lsfgText27("Could not apply framegen: ","Não foi possível aplicar a geração de quadros: ","No se pudo aplicar la generación: ")+detail,Toast.LENGTH_LONG).show();
-    }
-
-    private static boolean savedEmulatorMode(SharedPreferences prefs) {
-        // Keep persisted IDs: 2 is hakuX; the old OpenGL ID 1 falls back to Vulkan.
-        return prefs.getInt("execution34",0)==2;
-    }
-    private boolean emulatorSelected() {
-        return execution34!=null&&execution34.getSelectedItemPosition()==1;
-    }
     private void bindPersistence() {
-        execution34.setOnSelectionChanged(()->{
-            boolean emulated=emulatorSelected();
-            prefs().edit().putInt("execution34",emulated?2:0).apply();
-            emulatorOptions36.setVisibility(emulated?View.VISIBLE:View.GONE);
-        });
         driver.setOnSelectionChanged(this::saveUiPreferences);
         language.setOnSelectionChanged(() -> {
             saveUiPreferences();UiText.setLanguage(UiText.languageCode(language.getSelectedItemPosition()));showLauncher();
@@ -612,15 +593,6 @@ public final class LauncherActivity extends Activity {
 
     private void play() { play(false); }
     private void play(boolean online) {
-        boolean emulated=!online&&emulatorSelected();
-        if(!emulated&&HakuxLauncher34.running(this)){
-            Toast.makeText(this,lsfgText27("Close the emulated game first.","Feche a emulação aberta primeiro.","Cierra primero el juego emulado."),Toast.LENGTH_LONG).show();return;
-        }
-        if(emulated){
-            if(gamePid27()!=0){Toast.makeText(this,lsfgText27("Close the native game before opening hakuX.","Feche o jogo nativo antes de abrir o hakuX.","Cierra el juego nativo antes de abrir hakuX."),Toast.LENGTH_LONG).show();return;}
-            if(!hasStorage()){askForStorage();return;}
-            HakuxLauncher34.open(this);return;
-        }
         if (!hasStorage()) {
             askForStorage();
             return;
@@ -631,18 +603,15 @@ public final class LauncherActivity extends Activity {
             Toast.makeText(this, UiText.t("default.xbe not found in ") + game, Toast.LENGTH_LONG).show();
             return;
         }
-        if(prefs().getBoolean("lsfg27_pending",false)&&gamePid27()!=0) {
-            showLsfgRestart27(online,true);return;
-        }
         launchConfigured27(online);
     }
     private void launchConfigured27(boolean online) {
-        if(prefs().getBoolean("lsfg27_pending",false)&&!applyLsfgPending27())return;
         saveUiPreferences();
         try {
             saveIni();
         } catch (Exception e) {
             Toast.makeText(this, UiText.t("Could not save settings.ini: ") + e.getMessage(), Toast.LENGTH_LONG).show();
+            finish();
             return;
         }
         Bundle launch = new Bundle();
@@ -661,6 +630,7 @@ public final class LauncherActivity extends Activity {
         Intent intent=new Intent(this,DefJamActivity.class).putExtra("defjam_launch",launch).putExtra("open_online",online);
         if(gamePid27()>0)intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);
+        finish();
     }
 
     /* Match the existing native precedence when loading the selector. On Play

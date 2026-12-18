@@ -706,7 +706,7 @@ static int fetch_attr_from(const VertexAttr *a, uint32_t index, float out[4],
         uint64_t va = (uint64_t)a->offset + (uint64_t)index * a->stride;
         if (!a->offset
          || !((va >= 0x1000u && va + 16 <= 0x04000000u)
-           || (va >= 0x80000000u && va + 16 <= 0x84000000u))) {
+           || (va >= 0x80000000u && va + 16 <= (XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)))) {
             static int warned;
             if (report && a->offset && !warned) {
                 warned = 1;
@@ -772,7 +772,8 @@ typedef struct {
     float current[16][4];
     const uint8_t *mem;
     const uint32_t *inline_buf, *indices;
-    uint32_t inline_count, used, per;
+    uint32_t inline_count, used, per, firstIndex, lastIndex;
+    int sequential;
     int inline_active, fast;
     float *out;
 } NvAndroidGatherJob;
@@ -780,6 +781,8 @@ static NvVertexPool s_vertex_pool = NV_VERTEX_POOL_INIT;
 static unsigned s_vertex_request;
 static PackCache138 s_pack138;
 static int s_pack_enabled138;
+static int s_mobile_gather6;
+static unsigned s_probe6,s_hits6,s_skip6;
 static uint64_t s_pack_log138;
 static int s_vertex_configured;
 static int s_vertex_fast;
@@ -823,6 +826,10 @@ static unsigned android_vertex_threads(void)
         s_vertex_request=defjam_sched_vertex_participants(s_vertex_request);
         s_vertex_pool.min_batch=defjam_sched_vertex_threshold();
         s_pack_enabled138=defjam_sched_vertex_cache141();
+        /* On mobile, waking several threads for short batches can cost more
+         * than decoding the entire batch on the render thread. */
+        s_mobile_gather6=s_vertex_fast && defjam_sched_low_end();
+        if(s_mobile_gather6 && s_vertex_pool.min_batch<2048)s_vertex_pool.min_batch=2048;
         {const char *a24=getenv("DEFJAM_PACK_ADAPT24");s_pack138.adaptive24=!a24||strcmp(a24,"0");}
         fprintf(stderr,"[OPT24] adaptive_pack=%d cache_enabled=%d; async/render_fast unchanged; exact-byte validation, uncached fallback\n",s_pack138.adaptive24,s_pack_enabled138);
         fprintf(stderr, "[ANDROID-VERTEX] requested %u participants; minimum batch %u vertices\n",
@@ -832,8 +839,17 @@ static unsigned android_vertex_threads(void)
 }
 static PackEntry138 *android_pack_probe138(const NvAndroidGatherJob *j,uint32_t total,int *hit){
     *hit=0;if(!s_pack_enabled138||!j->fast||!total)return NULL;
-    uint32_t min=UINT32_MAX,max=0;
-    for(uint32_t i=0;i<total;i++){uint32_t v=j->indices[i];if(v<min)min=v;if(v>max)max=v;}
+    /* Skip even the metadata and span scans when exact cache hits are rare.
+     * Re-sample periodically as scene contents change. */
+    if(s_mobile_gather6){
+        if(s_skip6){--s_skip6;++s_pack138.bypassed;return NULL;}
+        if(s_probe6>=256){
+            if(s_hits6<8)s_skip6=2048;
+            s_probe6=s_hits6=0;
+        }
+        ++s_probe6;
+    }
+    uint32_t min=j->firstIndex,max=j->lastIndex;
     struct {VertexAttr attr[16];float current[16][4];uint32_t used,per,total,fast,inline_active;} key;
     memset(&key,0,sizeof key);memcpy(key.attr,j->attr,sizeof key.attr);memcpy(key.current,j->current,sizeof key.current);
     key.used=j->used;key.per=j->per;key.total=total;key.fast=j->fast;key.inline_active=j->inline_active;
@@ -852,7 +868,7 @@ static PackEntry138 *android_pack_probe138(const NvAndroidGatherJob *j,uint32_t 
             if(last>length||bytes>length-last){s_pack138.bypassed++;return NULL;}
             base=(const uint8_t *)j->inline_buf;
         }else{
-            if(!v->offset||!((first>=0x1000u&&last+16<=0x04000000u)||(first>=0x80000000u&&last+16<=0x84000000u))){s_pack138.bypassed++;return NULL;}
+            if(!v->offset||!((first>=0x1000u&&last+16<=0x04000000u)||(first>=0x80000000u&&last+16<=(XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)))){s_pack138.bypassed++;return NULL;}
             base=j->mem;
         }
         uint64_t length=last-first+bytes;if(length>PACK138_INPUT){s_pack138.bypassed++;return NULL;}
@@ -888,54 +904,63 @@ static void android_gather_range(void *arg, uint32_t begin, uint32_t end)
     uint8_t active[16];
     const uint8_t *float_base[16] = {0};
     uint8_t components[16] = {0};
-    uint32_t min_index = UINT32_MAX, max_index = 0;
+    uint32_t min_index = job->firstIndex, max_index = job->lastIndex;
     uint32_t count = 0;
-    int has_float_stream = 0;
+    uint8_t packed[16]={0};
     if (begin >= end) return;
     for (uint32_t a = 0; a < 16; ++a)
         if ((job->used >> a) & 1) {
             active[count++] = (uint8_t)a;
-            if (job->attr[a].type == 2 && job->attr[a].size && job->attr[a].stride)
-                has_float_stream = 1;
         }
-    if (job->fast && has_float_stream) {
+    if (job->fast && count) {
         /* Classify immutable stream formats once per range, as Black's
          * assembled vertex descriptions do. A valid float stream can be
          * copied directly; no per-component decode or repeated VA check.
-         * Other formats and any questionable span keep the original decoder. */
-        for (uint32_t v = begin; v < end; ++v) {
-            uint32_t index = job->indices[v];
-            if (index < min_index) min_index = index;
-            if (index > max_index) max_index = index;
-        }
+         * Packed streams use validated spans. Uncertain spans use the original decoder. */
+        /* Bounds were validated for the complete batch before dispatch. */
         for (uint32_t k = 0; k < count; ++k) {
             const VertexAttr *a = &job->attr[active[k]];
             uint32_t n = a->size < 4 ? a->size : 4;
             uint64_t first = (uint64_t)a->offset + (uint64_t)min_index * a->stride;
             uint64_t last = (uint64_t)a->offset + (uint64_t)max_index * a->stride;
-            if (a->type != 2 || !n || !a->stride) continue;
+            if(!n || !a->stride)continue;
+            uint32_t bytes;
+            switch(a->type){
+                case 0:case 6:bytes=4;break;
+                case 1:case 5:bytes=n*2;break;
+                case 2:bytes=n*4;break;
+                case 4:bytes=n;break;
+                default:continue;
+            }
             if (job->inline_active) {
                 uint64_t length = (uint64_t)job->inline_count * 4;
-                if (last > length || n * 4 > length - last) continue;
+                if (last > length || bytes > length - last) continue;
                 float_base[k] = (const uint8_t *)job->inline_buf + a->offset;
             } else {
                 if (!a->offset || !((first >= 0x1000u && last + 16 <= 0x04000000u)
-                        || (first >= 0x80000000u && last + 16 <= 0x84000000u))) continue;
+                        || (first >= 0x80000000u && last + 16 <= (XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)))) continue;
                 float_base[k] = (const uint8_t *)((uintptr_t)job->mem + a->offset);
             }
             components[k] = (uint8_t)n;
+            packed[k]=(uint8_t)(a->type+1);
         }
         /* Adjacent float4 inputs already have the packed layout Vulkan
          * consumes. Copy one whole vertex instead of decoding each input.
          * Keep a constant copy size for the common one-to-four-input cases. */
         int merged = count != 0 && job->per == count;
         for (uint32_t k = 0; k < count; ++k)
-            if (components[k] != 4 || !float_base[0]
+            if (packed[k]!=3 || components[k] != 4 || !float_base[0]
                     || float_base[k] != float_base[0] + k * 16
                     || job->attr[active[k]].stride != job->attr[active[0]].stride)
                 merged = 0;
         if (merged) {
             uint32_t stride = job->attr[active[0]].stride;
+            if(job->sequential && stride==count*16u){
+                memcpy(job->out+(size_t)begin*count*4,
+                       float_base[0]+(size_t)job->indices[begin]*stride,
+                       (size_t)(end-begin)*stride);
+                return;
+            }
 #define COPY_FLOAT_VERTEX(BYTES) \
             for (uint32_t v = begin; v < end; ++v) \
                 memcpy(job->out + (size_t)v * job->per * 4, \
@@ -959,11 +984,35 @@ static void android_gather_range(void *arg, uint32_t begin, uint32_t end)
             if (float_base[k]) {
                 float *value = dst + k * 4;
                 const uint8_t *p = float_base[k] + (size_t)index * job->attr[a].stride;
-                if (components[k] == 4) {
-                    memcpy(value, p, 16);
-                } else {
-                    value[0] = value[1] = value[2] = 0.0f; value[3] = 1.0f;
-                    memcpy(value, p, (size_t)components[k] * sizeof(float));
+                unsigned n=components[k];
+                if(packed[k]==3 && n==4){memcpy(value,p,16);continue;}
+                value[0]=value[1]=value[2]=0.0f;value[3]=1.0f;
+                /* Bounds and layout were classified once for the entire range.
+                 * memcpy permits unaligned packed shorts and normals. */
+                switch(packed[k]-1){
+                case 2:
+                    if(n==3)memcpy(value,p,12);
+                    else if(n==2)memcpy(value,p,8);
+                    else memcpy(value,p,4);
+                    break;
+                case 0:
+                    value[0]=p[2]/255.f;value[1]=p[1]/255.f;
+                    value[2]=p[0]/255.f;value[3]=p[3]/255.f;
+                    break;
+                case 1:case 5:
+                    for(unsigned j=0;j<n;j++){
+                        int16_t v;memcpy(&v,p+j*2,2);
+                        value[j]=packed[k]==2?v/32767.f:(float)v;
+                    }
+                    break;
+                case 4:for(unsigned j=0;j<n;j++)value[j]=p[j]/255.f;break;
+                case 6:{
+                    uint32_t v;memcpy(&v,p,4);
+                    value[0]=((int32_t)(v<<21)>>21)/1023.f;
+                    value[1]=((int32_t)(v<<10)>>21)/1023.f;
+                    value[2]=((int32_t)v>>22)/511.f;
+                    break;
+                }
                 }
             } else if (!fetch_attr_from(&job->attr[a], index, dst + k * 4, job->mem,
                                  job->inline_active, job->inline_buf, job->inline_count, 0))
@@ -3502,6 +3551,7 @@ static void draw_primitive(void)
              * lines, or a program the GPU side has refused. */
             static float    gv[NV_MAX_INDICES * 16 * 4];
             static uint16_t gtri[NV_MAX_INDICES * 3];
+            uint16_t *draw_indices=gtri;
             uint32_t gnv = 0, gnt = 0;
             float gsu = 1.0f, gsv = 1.0f;
             int gpu = 0;
@@ -3533,7 +3583,8 @@ static void draw_primitive(void)
                 {
                     static uint32_t unique[NV_MAX_INDICES];
                     NvAndroidGatherJob job;
-                    uint32_t per = 0;
+                    uint32_t per = 0, lowest=UINT32_MAX, highest=0;
+                    int sequential=1;
                     unsigned parts;
                     unsigned requested = android_vertex_threads();
                     for (k = 0; k < cnt; ++k) {
@@ -3541,6 +3592,9 @@ static void draw_primitive(void)
                         if (gm_gen[slot] == gm_cur && gm_tag[slot] == vi) {
                             lidx[k] = gm_val[slot]; continue;
                         }
+                        if(vi<lowest)lowest=vi;
+                        if(vi>highest)highest=vi;
+                        if(gnv && (uint64_t)unique[0]+gnv!=vi)sequential=0;
                         unique[gnv] = vi;
                         gm_tag[slot] = vi; gm_gen[slot] = gm_cur;
                         gm_val[slot] = lidx[k] = (uint16_t)gnv++;
@@ -3553,12 +3607,13 @@ static void draw_primitive(void)
                     job.inline_active = s_gpu.inline_active;
                     job.fast = s_vertex_fast;
                     job.inline_buf = s_gpu.inline_buf; job.inline_count = s_gpu.inline_count;
+                    job.firstIndex=lowest;job.lastIndex=highest;job.sequential=sequential;
                     job.indices = unique; job.used = used; job.per = per ? per : 1; job.out = gv;
                     if(gnv>s_vertex_max)s_vertex_max=gnv;
                     if(gnv<s_vertex_pool.min_batch)++s_vertex_small;else ++s_vertex_eligible;
                     int hit138=0;
                     PackEntry138 *cache138=android_pack_probe138(&job,gnv,&hit138);
-                    if(hit138)parts=1;
+                    if(hit138){parts=1;if(s_mobile_gather6)++s_hits6;}
                     else{
                         parts = nv_vertex_pool_run(&s_vertex_pool, requested, gnv,
                                                    android_gather_range, &job);
@@ -3629,13 +3684,10 @@ static void draw_primitive(void)
                  * (the batch dump's "cull 0" on every batch, menus to fights). */
                 switch (s_gpu.prim) {
                 case 1:                     /* points: one index each (point sprites) */
-                    for (k = 0; k < cnt; k++)
-                        gtri[gnt++] = lidx[k];
+                    draw_indices=lidx;gnt=cnt;
                     break;
                 case 5:
-                    for (k = 0; k + 2 < cnt; k += 3) {
-                        gtri[gnt++] = lidx[k]; gtri[gnt++] = lidx[k + 1]; gtri[gnt++] = lidx[k + 2];
-                    }
+                    draw_indices=lidx;gnt=cnt-cnt%3;
                     break;
                 case 6:
                     for (k = 0; k + 2 < cnt; k++) {
@@ -3935,7 +3987,7 @@ static void draw_primitive(void)
                     {
                         uint64_t pf_d0 = defjam_pf_now();
                         unsigned draw123=dj_trace(DJ_DRAW);
-                        (void)pgraph_d3d11_draw_program(gv, gnv, used, gtri, gnt, gsu, gsv);
+                        (void)pgraph_d3d11_draw_program(gv, gnv, used, draw_indices, gnt, gsu, gsv);
                         dj_trace_end(draw123);
                         g_pf_draw_ns += defjam_pf_now() - pf_d0;
                         g_pf_batches++;
@@ -4970,7 +5022,7 @@ static void peek_addresses(void)
          * second one, and skipping it silently made this print nothing
          * at all for an address that was perfectly readable. */
         if (!((va >= 0x1000u && va < 0x04000000u)
-           || (va >= 0x80000000u && va < 0x84000000u)))
+           || (va >= XBOX_CONTIG_BASE && va < XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)))
             continue;
         v = *(const uint32_t *)(mem + va);
         memcpy(&f, &v, 4);
@@ -5009,7 +5061,7 @@ static void peek_chain(void)
              * allocates contiguously live at 0x8xxxxxxx, and a chain that
              * stops at the first of those stops at most of them. */
             if (!((cur >= 0x1000u && cur + 4 < 0x04000000u)
-               || (cur >= 0x80000000u && cur + 4 < 0x84000000u))) {
+               || (cur >= XBOX_CONTIG_BASE && cur + 4 < XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE))) {
                 fprintf(stderr, "  [CHAIN] step %d: 0x%08X is not a guest"
                                 " pointer -- chain ends\n", step, cur);
                 return;
@@ -5021,7 +5073,7 @@ static void peek_chain(void)
         step++;
     }
     if ((cur >= 0x1000u && cur + 4 < 0x04000000u)
-     || (cur >= 0x80000000u && cur + 4 < 0x84000000u))
+     || (cur >= XBOX_CONTIG_BASE && cur + 4 < XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE))
         fprintf(stderr, "  [CHAIN] final value at 0x%08X = 0x%08X\n",
                 cur, *(const uint32_t *)(mem + cur));
     fflush(stderr);

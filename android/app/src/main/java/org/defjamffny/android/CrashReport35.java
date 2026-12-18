@@ -37,7 +37,7 @@ final class CrashReport35 {
         if(Build.VERSION.SDK_INT<30||!collecting.compareAndSet(false,true))return;
         Context app=a.getApplicationContext();
         new Thread(()->{try{boolean found=Api30.collect(app);if(found)a.runOnUiThread(()->{
-            if(!a.isFinishing()&&!a.isDestroyed())Toast.makeText(a,tr("Crash report saved. Open Error reports in the launcher.","Relatório de erro salvo. Abra Relatórios de erro no launcher.","Informe de error guardado. Abre Informes de error en el launcher."),Toast.LENGTH_LONG).show();
+            if(!a.isFinishing()&&!a.isDestroyed())Toast.makeText(a,tr("Crash report saved. Check DefJamFFNY/logs.","Relatório de erro salvo. Confira a pasta DefJamFFNY/logs.","Informe de error guardado. Consulta DefJamFFNY/logs."),Toast.LENGTH_LONG).show();
         });}finally{collecting.set(false);}},"defjam-crash-report").start();
     }
     @android.annotation.TargetApi(30)
@@ -51,7 +51,7 @@ final class CrashReport35 {
                 java.util.List<android.app.ApplicationExitInfo> entries=m.getHistoricalProcessExitReasons(c.getPackageName(),0,20);
                 android.content.SharedPreferences prefs=c.getSharedPreferences("diagnostic35",Context.MODE_PRIVATE);long last=prefs.getLong("last_exit",0),latest=last;boolean saved=false;
                 for(android.app.ApplicationExitInfo e:entries){String name=e.getProcessName();long stamp=e.getTimestamp();
-                    if(name==null||(!name.equals(c.getPackageName()+":game")&&!name.equals(c.getPackageName()+":hakux"))||stamp<=last||!abnormal(e.getReason()))continue;
+                    if(name==null||(!name.equals(c.getPackageName()+":game")&&!name.equals(c.getPackageName()))||stamp<=last||!abnormal(e.getReason()))continue;
                     File folder=dir(c),report=new File(folder,"game-exit-"+stamp+".txt"),trace=new File(folder,"game-exit-"+stamp+".trace");
                     try(FileOutputStream stream=new FileOutputStream(report);PrintWriter p=new PrintWriter(new OutputStreamWriter(stream,StandardCharsets.UTF_8))){
                         p.println("Def Jam Android — previous game-process exit");p.println("Timestamp (ms): "+stamp);p.println("Process: "+name);p.println("Device: "+Build.MANUFACTURER+" "+Build.MODEL+" / API "+Build.VERSION.SDK_INT);

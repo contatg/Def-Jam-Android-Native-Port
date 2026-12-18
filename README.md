@@ -2,18 +2,21 @@
 
 An unofficial Android ARM64 port of **Def Jam: Fight for NY**.
 
-**Android port maintained by contatg.**
+**Android port maintained by Contatg.**
 
-**Online multiplayer is based on FFNY Online, created by sweeax-exe and the FFNY Online contributors.** See the [upstream project](https://github.com/sweeax-exe/ffny-online), its [MIT license](licenses/FFNY-Online-MIT.txt), and the [full credits](CREDITS.md).
+**Online multiplayer is based on FFNY Online, created by sweeax-exe and the FFNY Online contributors.** See the [upstream project](https://github.com/sweeax-exe/ffny-online), the [original MIT notice](licenses/FFNY-Online-MIT.txt), the [transport license](licenses/FFNY-Online-GPL-3.0.txt), and the [full credits](CREDITS.md).
 
-The Android 1.4 source, build scripts and room server are available here. The port's own code uses the [MIT license](LICENSE), with upstream license notices preserved. See the [source and build guide](SOURCE.md).
+## Android 1.5 · Build 138 · V17
 
+**Online multiplayer is working in Android playtesting.** Sign in with Discord and join an Android room through FFNY Online. Standard rooms use lockstep. Rollback is experimental. Ranked play and PC cross-play are disabled.
 
-## FFNY Online Android development
+- Start directly in full screen after granting storage access.
+- Tap the main menu posters, swipe to navigate and use the refreshed Xbox controls.
+- Choose **30, 60 or 120 FPS** in **Options → Graphics → Display**. The 120 FPS setting applies to live online and offline fights on compatible devices. Menus, pauses and cutscenes stay at up to 60 FPS with that setting.
 
-The experimental ARM64 build includes rollback, the build 81 guest memory layout (192 MiB contiguous and 128 MiB reported to the game), Discord sign-in, and restored custom touch controls. The development branch includes the relay packet and checksum tests. Official relay access and two-device match validation are pending. [Android development status](https://github.com/contatg/Def-Jam-Android-Native-Port/blob/ffny-online-android/SOURCE.md#android-progress-update-2026-11-13).
+[Full V17 release notes](releases/v1.5-v17.md) · [Setup](SETUP.md) · [Source and build guide](SOURCE.md) · [Earlier v1.5 preview](releases/v1.5-preview.md)
 
-[Read the v1.5 preview notes](https://github.com/contatg/Def-Jam-Android-Native-Port/blob/ffny-online-android/releases/v1.5-preview.md).
+The combined native client is distributed under GPL-3.0-or-later. Individual components retain their own notices. See [LICENSE](LICENSE) and [credits](CREDITS.md).
 
 ## Your original game is required
 

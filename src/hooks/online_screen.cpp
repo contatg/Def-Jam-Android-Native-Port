@@ -696,13 +696,10 @@ void connect_if_needed()
 
 const int HUB_ITEMS = 8, HUB_LEAVE = 7, HUB_RANKED = 1, HUB_VOICE = 6;
 
-// RANKED MATCH waits until ranked play is switched on on the server (docs/ranked-design.md);
-// RECOMP_RANKED=1 shows it for tests.
+// Ranked is closed to Android clients.
 bool ranked_shown()
 {
-    static int on = -1;
-    if (on < 0) on = getenv("RECOMP_RANKED") != nullptr;
-    return on != 0;
+    return false;
 }
 
 // "142 PLAYERS ONLINE - 12 ROOMS" at the bottom right, once the relay has answered a WHO.
@@ -1621,8 +1618,8 @@ bool draw(ImVec2 display)
         page_title(dl, f, "ONLINE");
         text(dl, f, g_hand, 20, 54, 110, RED, "No connection", LEFT, 1.0f);
         text(dl, f, g_title, 14, 54, 145, WHITE, status, LEFT, 0.8f, 265);
-        door_text(dl, f, &tex("ui/online_icon.png"), "OFFLINE", "NO CONNECTION",
-                  "Check the internet connection, then press A to try again.");
+        door_text(dl, f, &tex("ui/online_icon.png"), "OFFLINE", "CONNECTION FAILED",
+                  "Press A to retry or B to return.");
         float hx = 54;
         hx += hint(dl, f, hx, 392, "a", "TRY AGAIN");
         hint(dl, f, hx, 392, "b", "BACK");
@@ -1725,6 +1722,13 @@ extern "C" void defjam_android_online_cancel(void){
 }
 /* Unlike the PC archive marker, ticks prove the active movie contains the slot.
  * Read atomics only: no guest/menu mutation from the Android UI thread. */
+extern "C" int dj_touch_aspect16(void);
+extern "C" JNIEXPORT jint JNICALL Java_org_defjamffny_android_XboxMenuControlsView_nativePoster16(JNIEnv *,jclass){
+    int focus=g_focus.load();
+    if(!g_menu_up.load() || g_menu_ticks.load()<3 || now_ms()-g_last_tick_ms.load()>300 ||
+       focus<0 || focus>8 || !automatch_android_main_menu())return -1;
+    return dj_touch_aspect16()*16+focus;
+}
 extern "C" JNIEXPORT jint JNICALL Java_org_defjamffny_android_DefJamActivity_nativeOnlineEntryState137(JNIEnv *,jclass){
     int main=automatch_android_main_menu()&&g_menu_up.load();
     int ticks=g_menu_ticks.load()>0&&now_ms()-g_last_tick_ms.load()<1000;
