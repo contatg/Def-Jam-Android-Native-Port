@@ -50,17 +50,20 @@ jobs:
           text = base64.b64decode(notes["content"]).decode()
           root = "https://github.com/" + repo + "/blob/" + source + "/"
           pathlib.Path("notes.md").write_text(text.replace("](../", "](" + root), encoding="utf-8")
-          def find():
-              return next((x for x in get("releases?per_page=100") if x["tag_name"] == tag),None)
-          release = find()
-          if release is None:
-              subprocess.run(["gh","release","create",tag,"--target",source,"--title","Def Jam Android 1.5 · Build 138 · V17","--notes-file","notes.md","--draft"],check=True)
-              release = find()
-          if release["target_commitish"] != source:
-              raise SystemExit("Tag belongs to another revision")
+          records = get("releases?per_page=100")
+          matches = [x for x in records if x["target_commitish"] == source and
+              (x["tag_name"] == tag or x["html_url"].endswith("untagged-ebdecac85ef423d0f3b2"))]
+          if len(matches)!=1:
+              print([(x["tag_name"],x["target_commitish"],x["id"]) for x in records if x["draft"]])
+              raise SystemExit("Expected one matching release")
+          release = matches[0]
           key = "releases/" + str(release["id"])
           if release["draft"] and not release["assets"]:
-              subprocess.run(["gh","release","upload",tag,"latest.apk"],check=True)
+              import urllib.request
+              url = "https://uploads.github.com/repos/" + repo + "/" + key + "/assets?name=latest.apk"
+              req = urllib.request.Request(url, data=package.read_bytes(), headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Content-Type":"application/vnd.android.package-archive"})
+              with urllib.request.urlopen(req, timeout=100) as response:
+                  release["assets"] = [json.load(response)]
           def verify(record):
               apk = next(a for a in record["assets"] if a["name"] == "latest.apk")
               payload = api("releases/assets/" + str(apk["id"]), "-H", "Accept: application/octet-stream")
@@ -68,8 +71,8 @@ jobs:
                   raise SystemExit("Asset mismatch")
               print(apk["browser_download_url"],len(payload),os.environ["DIGEST"])
           if release["draft"]:
-              verify(get(key))
-              api(key,"-X","PATCH","-F","draft=false","-f","make_latest=true")
+              verify(release)
+              api(key,"-X","PATCH","-f","tag_name="+tag,"-F","draft=false","-f","make_latest=true")
           result = get("releases/tags/" + tag)
           if result["draft"] or result["prerelease"]:
               raise SystemExit("Not published")
