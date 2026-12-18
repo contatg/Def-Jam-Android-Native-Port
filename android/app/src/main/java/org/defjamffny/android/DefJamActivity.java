@@ -333,6 +333,48 @@ public final class DefJamActivity extends SDLActivity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
+    // SDL 3.4.16 queues setWindowStyle(false) immediately after setContentView.
+    // Its UI-thread resize wait would block the first layout. Apply directly
+    // on the UI thread and preserve SDL's normal native-thread resize handshake.
+    @Override protected boolean sendCommand(int command, Object data) {
+        if (command != COMMAND_CHANGE_WINDOW_STYLE) return super.sendCommand(command, data);
+        if (Looper.myLooper() != Looper.getMainLooper())
+            return super.sendCommand(command, Integer.valueOf(1));
+        fitGameWindow();
+        return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void fitGameWindow() {
+        android.view.Window window = getWindow();
+        android.view.WindowManager.LayoutParams attrs = window.getAttributes();
+        int cutout = Build.VERSION.SDK_INT >= 30
+                ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        int flags = (attrs.flags | android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                & ~android.view.WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN;
+        if (attrs.layoutInDisplayCutoutMode != cutout || attrs.flags != flags) {
+            attrs.layoutInDisplayCutoutMode = cutout;
+            attrs.flags = flags;
+            window.setAttributes(attrs);
+        }
+        mFullscreenModeActive = true;
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+        View decor = window.getDecorView();
+        if (decor.isAttachedToWindow()) hideBars();
+        else decor.post(restoreFullscreen);
+    }
+
+    private final Runnable restoreFullscreen = () -> {
+        if (!isFinishing() && !isDestroyed() && getWindow().getDecorView().isAttachedToWindow())
+            hideBars();
+    };
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (!mBrokenLibraries) fitGameWindow();
+    }
+
     @Override protected void onCreate(Bundle state) {
         CrashReport35.install(this);
         UiText.setLanguage(configuredString("ui_language", "en"));
@@ -582,6 +624,7 @@ public final class DefJamActivity extends SDLActivity {
         touchIdle.reset(android.os.SystemClock.uptimeMillis());
         refreshGamepadVisibility();
         forceLandscape();
+        if (!mBrokenLibraries) fitGameWindow();
         hudHandler.postDelayed(this::forceLandscape, 250);
     }
 
@@ -617,7 +660,7 @@ public final class DefJamActivity extends SDLActivity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) { touchIdle.reset(android.os.SystemClock.uptimeMillis());appliedInputMode=-1;updateInputMode();hideBars(); }
+        if (focused) { touchIdle.reset(android.os.SystemClock.uptimeMillis());appliedInputMode=-1;updateInputMode();fitGameWindow(); }
         else {
             touchIdle.reset(android.os.SystemClock.uptimeMillis());
             releaseStart();
