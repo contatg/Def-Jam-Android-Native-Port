@@ -16,7 +16,7 @@
 #include <cstring>
 #include <string>
 
-extern "C" void dj_pose_enable(int);
+extern "C" void dj_output13(int);
 namespace {
 std::atomic<int> request145{0},editor145{0},language145{0},legacy_hud145{1},hud145{-1},position145{0};
 std::atomic<int> hudStyle{0};
@@ -35,23 +35,20 @@ int stored145(int id){
  if(id==graphics145::FXAA&&v<0){const char *e=getenv("DEFJAM_LEGACY_FXAA145");v=e&&e[0]=='1';}
  return graphics145::sanitized(id,v);
 }
-void read145(){for(int i=0;i<graphics145::COUNT;i++)draft145.load(i,stored145(i));}
+void read145(){
+ using namespace graphics145;
+ for(int i=0;i<COUNT;i++)draft145.load(i,stored145(i));
+ int target=output13(draft145.value[FPS],draft145.value[MATRIX_REPLAY]);
+ draft145.load(FPS,target==120?60:30);
+ draft145.load(MATRIX_REPLAY,target!=30);
+}
 std::string value145(int id){
  using namespace graphics145;int v=draft145.value[id];char b[96];
  if(id==PRESET){const char *en[]={"Custom","Performance","Balanced","Quality"},*pt[]={"Personalizado","Desempenho","Equilibrado","Qualidade"},*es[]={"Personalizado","Rendimiento","Equilibrado","Calidad"};return word(en[v],pt[v],es[v]);}
  if(id==SPATIAL){const char *en[]={"Original","Bicubic","Lanczos-2"},*pt[]={"Original","Bicúbico","Lanczos-2"},*es[]={"Original","Bicúbico","Lanczos-2"};return word(en[v],pt[v],es[v]);}
  if(id==STORY_SUBTITLES)return v==1?word("All scenes","Todas as cenas","Todas las escenas"):v==2?word("Original","Original","Original"):word("Automatic","Automático","Automático");
  if(id==SCALE){snprintf(b,sizeof b,v==2160?"2160p / 4K":"%dp",v);return b;}
- if(id==FPS){
-  if(draft145.value[MATRIX_REPLAY]){
-   if(v==60)return "120 FPS (60 x2)";
-   if(v==30)return "60 FPS (30 x2)";
-   return v==0?"Original x2":"Auto x2";
-  }
-  if(v<0)return "Auto 30 / 60";
-  if(!v)return "Original";
-  snprintf(b,sizeof b,"%d FPS",v);return b;
- }
+ if(id==FPS)return std::to_string(output13(v,draft145.value[MATRIX_REPLAY]));
  if(id==ASPECT){const char *a[]={"4:3","Stretch","Automatic widescreen","16:9","","21:9"};if(v==1)return word("Stretch","Esticada","Estirada");if(v==2)return word("Automatic widescreen","Widescreen automático","Panorámico automático");return a[v];}
  if(id==BILINEAR)v=!v;
  if(id==ANISO){if(v==1)return word("Original","Original","Original");snprintf(b,sizeof b,"%dx",v);return b;}
@@ -67,7 +64,7 @@ const char *help145(int id){
  if(id==PRESET)return word("Performance keeps resolution and disables costly image effects. Existing automatic 30/60 pacing is retained.","Desempenho mantém a resolução e desliga efeitos de imagem caros. Mantém o ritmo automático 30/60.","Rendimiento conserva la resolución y desactiva efectos de imagen costosos. Mantiene el ritmo automático 30/60.");
  if(id==SCALE)return word("Higher resolution costs more GPU time. * Restart the game to apply.","Resolução maior exige mais GPU. * Reinicie o jogo para aplicar.","Una resolución mayor exige más GPU. * Reinicia el juego para aplicar.");
  if(id==FSR||id==FXAA||id==SHARPNESS)return word("FSR enlarges a lower-resolution picture and replaces FXAA while active. Optional GPU cost.","FSR amplia a imagem em baixa resolução e substitui o FXAA quando ativo. Usa mais GPU.","FSR amplía la imagen a baja resolución y sustituye a FXAA cuando está activo. Usa más GPU.");
- if(id==FPS)return word("x2 interpolates offline. 120 FPS needs 60 base FPS and a 120 Hz screen.","x2 interpola offline. 120 FPS exige 60 FPS de base e tela de 120 Hz.","x2 interpola sin conexión. 120 FPS requiere 60 FPS base y pantalla de 120 Hz.");
+ if(id==FPS)return word("Target FPS. 120 requires a 120 Hz display. Offline interpolation is automatic.","Meta de FPS. 120 exige tela de 120 Hz. Interpolação automática offline.","Objetivo de FPS. 120 requiere pantalla de 120 Hz. Interpolación automática sin conexión.");
  if(rows()[id].restart)return word("* Saved for the next launch. Restart the game after applying.","* Salvo para a próxima abertura. Reinicie o jogo após aplicar.","* Guardado para el próximo inicio. Reinicia el juego después de aplicar.");
  return word("Use left / right to change. Apply to save; Back keeps the current settings.","Use esquerda / direita para alterar. Aplique para salvar; Voltar mantém as opções atuais.","Usa izquierda / derecha para cambiar. Aplica para guardar; Atrás mantiene las opciones actuales.");
 }
@@ -87,7 +84,7 @@ bool apply145(){
   for(int i=0;i<COUNT;i++)recomp_settings_set(rows()[i].section,rows()[i].key,before[i]);
   status145=word("Could not save. Check storage access.","Não foi possível salvar. Verifique o acesso aos arquivos.","No se pudo guardar. Revisa el acceso a archivos.");return false;
  }
- dj_pose_enable(draft145.value[MATRIX_REPLAY]);
+ dj_output13(output13(draft145.value[FPS],draft145.value[MATRIX_REPLAY]));
  defjam_sched_set_limit145(draft145.value[FPS]);
  d3d8_vk_quality145(draft145.value[FSR],draft145.value[FXAA],draft145.value[FILTER],draft145.value[SHARPNESS]);
  fprintf(stderr,"[DISPLAY12] base=%d interpolation=%d style=%d position=%d\n",draft145.value[FPS],draft145.value[MATRIX_REPLAY],draft145.value[HUD_STYLE],draft145.value[HUD_POSITION]);
@@ -125,7 +122,8 @@ void border145(Canvas145 &c){
  for(int corner=0;corner<4;corner++){float x=corner&1?700:60,y=corner&2?415:65,dx=corner&1?-12:12,dy=corner&2?-12:12;c.line(x,y,x+dx,y,CREAM145,2);c.line(x,y,x,y+dy,CREAM145,2);}
 }
 }
-extern "C" void graphics145_ready(void){dj_pose_enable(stored145(graphics145::MATRIX_REPLAY));hud145=recomp_settings_get("graphics","hud145",-1);position145=recomp_settings_get("graphics","hud_position145",0);hudStyle=stored145(graphics145::HUD_STYLE);}
+extern "C" void graphics145_ready(void){int target=graphics145::output13(stored145(graphics145::FPS),stored145(graphics145::MATRIX_REPLAY));
+ dj_output13(target);hud145=recomp_settings_get("graphics","hud145",-1);position145=recomp_settings_get("graphics","hud_position145",0);hudStyle=stored145(graphics145::HUD_STYLE);}
 extern "C" void graphics145_request(void){request145=1;}
 extern "C" void graphics148_editor(void){editor145=1;}
 extern "C" void graphics148_closed(void){active148=0;closed148=1;reopen148=clock148()+750;request145=0;}

@@ -6,7 +6,7 @@ typedef struct {
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
-    int failed, used;
+    int failed, used, readable;
 } PoseSnapshot;
 static PoseSnapshot snapshotColor, snapshotDepth;
 static int poseDepthTransfer;
@@ -33,7 +33,11 @@ static void snapshot_copy(VkCommandBuffer cb,VkImage target,PoseSnapshot *snapsh
                                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     VkImageLayout src=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     image_layout(cb,target,aspects,attachment,restore?dst:src);
-    image_layout(cb,temp,aspects,restore?dst:(snapshot->used?src:VK_IMAGE_LAYOUT_UNDEFINED),restore?src:dst);
+    /* Multiple video samples restore the same snapshot. It stays in SRC
+     * after the first restore, until the next save. */
+    if(!restore || !snapshot->readable)
+        image_layout(cb,temp,aspects,snapshot->used?(snapshot->readable?src:dst):VK_IMAGE_LAYOUT_UNDEFINED,restore?src:dst);
+    snapshot->used=1;snapshot->readable=restore!=0;
     VkImageCopy regions[2]={0};
     unsigned count=0;
     for(unsigned bit=1;bit<=VK_IMAGE_ASPECT_STENCIL_BIT;bit<<=1)if(bits&bit){
@@ -44,7 +48,7 @@ static void snapshot_copy(VkCommandBuffer cb,VkImage target,PoseSnapshot *snapsh
     }
     vkCmdCopyImage(cb,restore?temp:target,src,restore?target:temp,dst,count,regions);
     image_layout(cb,target,aspects,restore?dst:src,attachment);
-    if(restore)snapshot->used=1;
+
 }
 static int pose_snapshot(unsigned mask,int restore){
     if(!mask)return 1;

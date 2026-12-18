@@ -18,6 +18,7 @@ static struct {
  VkRect2D emitted_scissor;VkPipeline bound_pipe;VkDescriptorSet bound_set;
  struct { unsigned char *map; VkDeviceSize size,begin,at,end; } ubo;
  VkDeviceSize ubo_align;
+ struct { unsigned char *map; } vtx;
 } vk;
 static int s_vk_wide_rings,s_surface_lost,s_upscale144,s_filter144,s_spatial34;
 
@@ -50,7 +51,8 @@ static int pose_snapshot(unsigned bits,int restore){
  return !bits||transfer_ok;
 }
 #include "d3d8_video_mix.h"
-static int movie,ready,writes;
+static int movie,ready,writes,menu13;
+int dj_menu13(void){return menu13;}
 int dj_movie_only7(void){return movie;}
 static int movie_ready7(void){return ready;}
 static void movie_write7(int restore){writes+=restore?2:1;}
@@ -116,6 +118,16 @@ int main(void){
  }
  pose_reset();
  FgHistory h={0};assert(fg_history_alloc(&h));
+ { unsigned before[]={1,1,2,1}, after[]={1,2,1,1,1};
+   for(unsigned i=0;i<4;i++)fg_history_record(&h,before[i],16,c);
+   fg_history_finish(&h,1);
+   fg_history_record(&h,after[0],16,c);
+   assert(!h.indexed && h.current[0].match==0);
+   for(unsigned i=1;i<5;i++)fg_history_record(&h,after[i],16,c);
+   assert(h.indexed && h.found==4 && h.current[1].match==2 &&
+          h.current[2].match==1 && h.current[3].match==3);
+   fg_history_finish(&h,0);
+ }
  for(unsigned i=0;i<5;i++){c[0]=(float)i;fg_history_record(&h,i,16+i*3072,c);}
  fg_history_finish(&h,1);
  for(unsigned i=1;i<5;i++){c[0]=(float)i+0.5f;fg_history_record(&h,i,16+(i-1)*3072,c);}
@@ -194,5 +206,22 @@ int main(void){
  pose_reset();movie=1;transfer_ok=1;record(1,1);assert(!pose_prepare(0));
  record(1,1);assert(!pose_prepare(0)&&dj_pose_reason()==15);
  ready=1;record(1,1);assert(pose_prepare(0)&&writes==1);assert(!pose_split9());assert(pose_replay()&&writes==3);
+ pose_reset();movie=ready=0;menu13=1;vk.vtx.map=memory;
+ unsigned char quad[4*28]={0};
+ for(int n=0;n<3;n++){
+   clock_ms+=16;pose_begin();
+   float x=n==0?20.f:n==1?30.f:150.f;memcpy(quad,&x,4);
+   memcpy(memory,quad,sizeof quad);pose_capture(3,0,0,4,0,0,NULL);
+   sprite_capture13(quad,4,9,0);
+   if(n==1){
+      assert(pose_prepare(0)&&!pose_split9());memcpy(&x,memory,4);assert(x==25.f);
+      assert(pose_replay());memcpy(&x,memory,4);assert(x==30.f);
+   }else assert(!pose_prepare(0));
+   fg_history_finish(&poses.history,1);
+ }
+ uint32_t aa=0xff000000,bb=0xfffcfcfc,mixed;
+ for(unsigned phase=1;phase<=3;phase++){
+   dj_mix13(&aa,&bb,&mixed,1,phase);assert(mixed==0xff000000u+phase*0x3f3f3fu);
+ }
  pose_reset();return 0;
 }

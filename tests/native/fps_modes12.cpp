@@ -1,28 +1,18 @@
 #include "../../src/hooks/graphics_model145.h"
 #include <cassert>
 int main(){
-    using namespace graphics145;
-    Draft d;
-    d.defaults();d.accepted();
-    for(int i=0;i<8;i++){
-        auto previous=d.value;
-        d.step(FPS,1);
-        assert(!d.needs_restart() && d.dirty()==(i!=7));
-        auto next=d.value;
-        d.step(FPS,-1);
-        assert(d.value==previous);
-        d.step(FPS,1);
-        assert(d.value==next);
-        if(i==2)assert(d.value[FPS]==30 && d.value[MATRIX_REPLAY]==1);
-        if(i==3)assert(d.value[FPS]==60 && d.value[MATRIX_REPLAY]==1);
-    }
-    assert(!d.dirty());
-    d.load(FPS,60);d.load(MATRIX_REPLAY,1);
-    for(int style=1;style<=3;style++){
-        d.step(HUD_STYLE,1);
-        assert(d.value[HUD_STYLE]==style%3);
-        assert(d.value[MATRIX_REPLAY]==1 && d.value[FPS]==60);
-    }
-    d.step(FPS,-1);d.discard();assert(d.value[FPS]==60 && d.value[MATRIX_REPLAY]==1);
-    d.defaults();assert(d.value[MATRIX_REPLAY]==0);
+ using namespace graphics145;
+ Draft d;d.defaults();d.accepted();
+ auto target=[&](){return output13(d.value[FPS],d.value[MATRIX_REPLAY]);};
+ assert(target()==60);
+ for(int expected:{120,30,60}){
+   d.step(FPS,1);assert(target()==expected && !d.needs_restart());
+   assert(d.value[MATRIX_REPLAY]==(expected!=30));
+   assert(d.value[FPS]==(expected==120?60:30));
+ }
+ assert(!d.dirty());
+ for(int expected:{30,120,60}){d.step(FPS,-1);assert(target()==expected);}
+ d.step(FPS,1);d.accepted();d.step(FPS,1);d.discard();assert(target()==120);
+ for(int n=1;n<=3;n++){d.step(HUD_STYLE,1);assert(target()==120&&d.value[HUD_STYLE]==n%3);}
+ assert(output13(60,0)==60 && output13(60,1)==120 && output13(-1,0)==60);
 }

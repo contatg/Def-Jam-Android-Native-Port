@@ -23,7 +23,7 @@ typedef struct {
     FgEntry *previous, *current;
     unsigned previous_n, current_n, paired, moving, found;
     uint16_t head[2048], next[FG_DRAWS];
-    int failed;
+    int failed, indexed;
 } FgHistory;
 static inline uint64_t fg_hash(const void *ptr, size_t n, uint64_t hash)
 {
@@ -43,13 +43,14 @@ static inline int fg_history_alloc(FgHistory *h)
 }
 static inline void fg_history_begin(FgHistory *h)
 {
-    h->current_n=h->paired=h->moving=h->found=0;h->failed=0;
+    h->current_n=h->paired=h->moving=h->found=0;h->failed=h->indexed=0;
 }
-static inline void fg_index_previous(FgHistory *h)
+static inline void fg_index_previous(FgHistory *h,unsigned first)
 {
+    h->indexed=1;
     memset(h->head,0,sizeof h->head);
     /* Reverse insertion preserves occurrence order for repeated geometry. */
-    for(unsigned i=h->previous_n;i>0;--i){
+    for(unsigned i=h->previous_n;i>first;--i){
         uint64_t key=h->previous[i-1].key;
         unsigned slot=(unsigned)(key^(key>>32))&2047u;
         h->next[i-1]=h->head[slot];h->head[slot]=(uint16_t)i;
@@ -91,15 +92,21 @@ static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset
     e=&h->current[h->current_n++];
     e->key=key; e->offset=offset; e->paired=e->changed=0;
     memcpy(e->constants,values,sizeof e->constants);
-    /* Index the complete previous frame. A reordered draw or a missing
-     * run of geometry cannot strand all later matches behind one cursor. */
+    /* Consume an identical prefix directly. Index only the unmatched suffix
+     * at the first reorder, retaining FIFO pairing for duplicate keys. */
     if(!h->previous_n)return;
-    if(!n)fg_index_previous(h);
-    uint16_t *link=&h->head[(unsigned)(key^(key>>32))&2047u];
-    while(*link && h->previous[*link-1].key!=key)link=&h->next[*link-1];
-    if(!*link)return;
-    unsigned m=*link-1;
-    *link=h->next[m];
+    unsigned m=n;
+    if(h->indexed || n>=h->previous_n || h->previous[n].key!=key){
+        if(!h->indexed){
+            if(n>=h->previous_n)return;
+            fg_index_previous(h,n);
+        }
+        uint16_t *link=&h->head[(unsigned)(key^(key>>32))&2047u];
+        while(*link && h->previous[*link-1].key!=key)link=&h->next[*link-1];
+        if(!*link)return;
+        m=*link-1;
+        *link=h->next[m];
+    }
     ++h->found;p=&h->previous[m];e->match=m;
     /* Skip unchanged runs once instead of scanning the whole palette twice. */
     /* One bit per 64-byte block. Only changed registers need validation,

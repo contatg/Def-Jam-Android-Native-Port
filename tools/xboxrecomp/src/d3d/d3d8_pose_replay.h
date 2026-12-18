@@ -3,6 +3,7 @@
 #include "d3d8_framegen.h"
 extern int dj_pose_allowed(void);
 extern int dj_movie_only7(void);
+extern int dj_menu13(void);
 extern void dj_pose_present(int middle);
 typedef struct {
     VkPipeline pipeline;
@@ -23,7 +24,57 @@ static struct {
     ULONGLONG previous_ms;
 } poses;
 
+/* Transformed menu sprites: match by draw order, texture, geometry, UVs
+ * and depth. Only XY and colour change. Never read back a mapped buffer. */
+typedef struct {
+    uint64_t texture;
+    VkPipeline pipeline;
+    VkDeviceSize offset;
+    unsigned count,changed;
+    uint8_t data[6][28];
+} Sprite13;
+static struct {
+    Sprite13 slots[2][256];
+    unsigned bank,n,prior,moving;
+    int menu;
+} sprites13;
+static void sprite_capture13(const uint8_t *src,unsigned count,uint64_t texture,VkDeviceSize offset){
+    if(!sprites13.menu || !src || !count || count>6 || sprites13.n>=256)return;
+    unsigned i=sprites13.n++;
+    Sprite13 *cur=&sprites13.slots[sprites13.bank][i],*prev=&sprites13.slots[sprites13.bank^1][i];
+    cur->texture=texture;cur->pipeline=vk.bound_pipe;cur->count=count;cur->offset=offset;cur->changed=0;
+    memcpy(cur->data,src,count*28);
+    if(i>=sprites13.prior || texture!=prev->texture || cur->pipeline!=prev->pipeline || count!=prev->count)return;
+    int changed=0;
+    for(unsigned k=0;k<count;k++){
+        const uint8_t *a=prev->data[k], *b=cur->data[k];
+        if(memcmp(a+8,b+8,8) || memcmp(a+20,b+20,8))return;
+        float p[2],q[2];memcpy(p,a,8);memcpy(q,b,8);
+        for(unsigned j=0;j<2;j++){
+            if(!isfinite(p[j]) || !isfinite(q[j]) || fabsf(p[j]-q[j])>48.f)return;
+            changed|=p[j]!=q[j];
+        }
+        changed|=memcmp(a+16,b+16,4)!=0;
+    }
+    if(changed){cur->changed=1;++sprites13.moving;}
+}
+static void sprite_write13(int restore){
+    for(unsigned i=0;i<sprites13.n;i++){
+        const Sprite13 *cur=&sprites13.slots[sprites13.bank][i],*prev=&sprites13.slots[sprites13.bank^1][i];
+        if(!cur->changed)continue;
+        uint8_t *dst=vk.vtx.map+cur->offset;
+        if(restore){memcpy(dst,cur->data,cur->count*28);continue;}
+        for(unsigned k=0;k<cur->count;k++,dst+=28){
+            const uint8_t *a=prev->data[k],*b=cur->data[k];
+            float p[2],q[2];memcpy(p,a,8);memcpy(q,b,8);
+            for(unsigned j=0;j<2;j++)q[j]=.5f*(p[j]+q[j]);
+            memcpy(dst,q,8);
+            for(unsigned j=16;j<20;j++)dst[j]=(uint8_t)(((unsigned)a[j]+b[j])/2);
+        }
+    }
+}
 static void pose_reset(void) {
+    sprites13.n=sprites13.prior=sprites13.moving=0;
     fg_history_free(&poses.history);
     poses.n=poses.enabled=poses.interrupted=poses.cleared=0;
     poses.previous_ms=0;
@@ -32,6 +83,9 @@ static void pose_begin(void) {
     poses.split9=0;
     poses.n=poses.cleared=poses.preserve=0;poses.reject=0;
     poses.enabled=!poses.interrupted && dj_pose_allowed() && fg_history_alloc(&poses.history);
+    sprites13.menu=poses.enabled && dj_menu13();
+    sprites13.prior=sprites13.menu?sprites13.n:0;
+    sprites13.n=sprites13.moving=0;sprites13.bank^=1;
     fg_history_begin(&poses.history);
     if(!poses.enabled) poses.history.previous_n=0;
 }
@@ -91,7 +145,7 @@ static int pose_prepare(int overlayActive) {
     else if(s_vk_wide_rings)reason=6;
     else if(s_upscale144 || s_filter144 || s_spatial34 || getenv("RECOMP_WINDOW_SHOT"))reason=9;
     else if(dj_movie_only7() && (!movie_ready7() || !poses.n))reason=15;
-    else if(!(movie_ready7() && poses.n) && !fg_history_ready(&poses.history))reason=poses.history.failed?6:!poses.history.current_n?10:!poses.history.moving?11:12;
+    else if(!(movie_ready7() && poses.n) && !sprites13.moving && !fg_history_ready(&poses.history))reason=poses.history.failed?6:!poses.history.current_n?10:!poses.history.moving?11:12;
     if(!reason && !pose_snapshot(poses.preserve,0))reason=13;
     if(poses.enabled){
         static ULONGLONG report;
@@ -108,7 +162,10 @@ static int pose_prepare(int overlayActive) {
     atomic_store_explicit(&replay_reason,reason,memory_order_relaxed);
     if(reason)return 0;
     if(movie_ready7())movie_write7(0);
-    else fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
+    else {
+        if(sprites13.moving)sprite_write13(0);
+        if(fg_history_ready(&poses.history))fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
+    }
     return 1;
 }
 /* Recorded midpoint offsets must remain immutable until slot recycling.
@@ -116,7 +173,7 @@ static int pose_prepare(int overlayActive) {
  * call ring_take here: a flush could invalidate recorded state. */
 static int pose_split9(void){
     FgHistory *h=&poses.history;
-    if(movie_ready7() || h->failed || !h->moving || !h->current_n)return 0;
+    if(sprites13.moving || movie_ready7() || h->failed || !h->moving || !h->current_n)return 0;
     const VkDeviceSize bytes=sizeof h->current[0].constants,align=vk.ubo_align;
     VkDeviceSize at=(vk.ubo.at+align-1)&~(align-1),end=vk.ubo.end;
     VkDeviceSize stride=(bytes+align-1)&~(align-1);
@@ -163,7 +220,10 @@ static int pose_replay(void) {
     if(poses.split9){
         pose_commands9();
     }else{
-        if(!movie_ready7())fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,0);
+        if(!movie_ready7()){
+            if(sprites13.moving)sprite_write13(1);
+            if(fg_history_ready(&poses.history))fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,0);
+        }
         if(vkResetCommandPool(vk.dev,vk.pool,0)!=VK_SUCCESS)return 0;
     }
     if(vkBeginCommandBuffer(vk.cmd,&info)!=VK_SUCCESS ||

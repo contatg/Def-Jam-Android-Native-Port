@@ -9,7 +9,7 @@ inline const Row *rows(){
  static const Row r[]={
  {"display","render_height151",scales,10,480,0,true,{"Render resolution","Resolução interna","Resolución interna"}},
  {"display","aspect",aspects,5,2,0,true,{"Aspect ratio","Formato da tela","Formato de pantalla"}},
- {"vksched","present_limit",fps,4,-1,0,false,{"FPS / Interpolation","FPS / Interpolação","FPS / Interpolación"}},
+ {"vksched","present_limit",fps,4,-1,0,false,{"FPS","FPS","FPS"}},
  {"display","vsync",boolean,2,0,0,true,{"Vertical sync","Sincronização vertical","Sincronización vertical"}},
  {"display","filter",bilinear,2,0,3,false,{"Bilinear filtering","Filtro bilinear","Filtro bilineal"}},
  {"graphics","hud145",boolean,2,1,0,false,{"FPS counter","Contador de FPS","Contador de FPS"}},
@@ -32,12 +32,18 @@ inline const Row *rows(){
  };return r;
 }
 inline int sanitized(int id,int value){if(id==FPS&&value==45)return 30;const Row &r=rows()[id];for(int i=0;i<r.count;i++)if(r.choices[i]==value)return value;return r.def;}
+// Keep V12 settings compatible. Only the output target is user-facing.
+inline int output13(int base,int blend){
+ if(base==30)return blend?60:30;
+ if(base==60)return blend?120:60;
+ return blend?120:60;
+}
 struct Draft {
  std::array<int,COUNT> value{},saved{};
  void load(int id,int v){value[id]=saved[id]=sanitized(id,v);}
  void preset(int v){
   if(v==0)return;
-  if(v!=1)value[SCALE]=v==3?960:480;value[FPS]=-1;value[MATRIX_REPLAY]=0;value[VSYNC]=v==3?1:0;
+  if(v!=1)value[SCALE]=v==3?960:480;value[FPS]=30;value[MATRIX_REPLAY]=1;value[VSYNC]=v==3?1:0;
   value[BILINEAR]=v==1?1:0;value[FXAA]=v==3?1:0;value[FSR]=0;
   value[FILTER]=0;value[ANISO]=v==3?4:1;value[GAMMA]=v==1?0:1;
   value[VIGNETTE]=v==1?0:1;value[TEXTURES]=0;value[PRELOAD]=1;value[BARRIERS]=1;
@@ -45,19 +51,18 @@ struct Draft {
  // Keep the two existing ini keys, but change them as one selection.
  void step(int id,int direction){
   if(id==FPS){
-   static constexpr int modes[][2]={{-1,0},{30,0},{60,0},{30,1},{60,1},{0,0},{-1,1},{0,1}};
-   constexpr int n=sizeof modes/sizeof modes[0];
-   int index=0;
-   for(int i=0;i<n;i++)if(modes[i][0]==value[FPS]&&modes[i][1]==value[MATRIX_REPLAY])index=i;
-   index=(index+(direction<0?n-1:1))%n;
-   value[FPS]=modes[index][0];value[MATRIX_REPLAY]=modes[index][1];value[PRESET]=0;
+   int target=output13(value[FPS],value[MATRIX_REPLAY]);
+   target=direction<0?(target==30?120:target/2):(target==120?30:target*2);
+   value[FPS]=target==120?60:30;
+   value[MATRIX_REPLAY]=target!=30;
+   value[PRESET]=0;
    return;
   }
   const Row &r=rows()[id];int at=0;for(int i=0;i<r.count;i++)if(r.choices[i]==value[id])at=i;at=(at+(direction<0?-1:1)+r.count)%r.count;value[id]=r.choices[at];if(id==PRESET)preset(value[id]);else if(id!=HUD_STYLE)value[PRESET]=0;}
 
  bool dirty()const{return value!=saved;}
  bool needs_restart()const{for(int i=0;i<COUNT;i++)if(rows()[i].restart&&value[i]!=saved[i])return true;return false;}
- void defaults(){for(int i=0;i<COUNT;i++)value[i]=rows()[i].def;}
+ void defaults(){for(int i=0;i<COUNT;i++)value[i]=rows()[i].def;value[FPS]=30;value[MATRIX_REPLAY]=1;}
  void discard(){value=saved;}
  void accepted(){saved=value;}
 };

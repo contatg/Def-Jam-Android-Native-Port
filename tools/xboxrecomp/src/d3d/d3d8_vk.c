@@ -923,9 +923,11 @@ static int s_surface_lost;
 #include "d3d8_pose_snapshot.h"
 #include "d3d8_video_mix.h"
 extern int dj_movie_note(void);
+extern int dj_movie_steps13(void);
 static struct {
-    uint8_t pixels[2][DJ_MOVIE_BYTES];
-    uint32_t original[DJ_MOVIE_W*DJ_MOVIE_H];
+    uint32_t rgba[2][DJ_MOVIE_W*DJ_MOVIE_H];
+    unsigned phase,steps;
+    uint64_t started;
     unsigned slot,format,ready,bound;
     uint64_t frame,last_ms;
     VkDeviceSize at;
@@ -2028,10 +2030,19 @@ static int upload_level_impl123(VkTex *t, UINT level, VkDeviceSize at)
 #if defined(__ANDROID__)
 static void movie_write7(int restore){
     if(!movie_ready7())return;
-    const uint8_t *cur=movie7.pixels[movie7.slot],*prev=movie7.pixels[movie7.slot^1];
+    const uint32_t *cur=movie7.rgba[movie7.slot],*prev=movie7.rgba[movie7.slot^1];
     uint32_t *dst=(uint32_t*)(vk.stage.map+movie7.at);
-    if(restore)memcpy(dst,movie7.original,sizeof movie7.original);
-    else dj_video_row(cur,prev,dst,DJ_MOVIE_W*DJ_MOVIE_H,movie7.format==0x25);
+    if(!restore){
+        movie7.started=GetTickCount64();
+        movie7.phase=1;
+        movie7.steps=dj_movie_steps13();
+    }else{
+        ++movie7.phase;
+        /* Bound work on slow devices and always finish on the decoded frame. */
+        if(GetTickCount64()-movie7.started>=23 || !dj_pose_allowed())movie7.phase=movie7.steps;
+    }
+    if(movie7.phase>=movie7.steps)memcpy(dst,cur,sizeof movie7.rgba[0]);
+    else dj_mix13(prev,cur,dst,DJ_MOVIE_W*DJ_MOVIE_H,movie7.phase*4/movie7.steps);
     if(restore){
         VkTex texture={0};texture.width=DJ_MOVIE_W;texture.height=DJ_MOVIE_H;
         texture.img=movie7.image;
@@ -2044,10 +2055,9 @@ static void movie_capture7(VkTex *t,VkDeviceSize at){
     if(!dj_movie_note()){movie7.last_ms=0;movie7.ready=0;return;}
     uint64_t now=GetTickCount64();
     unsigned next=movie7.slot^1;
-    for(unsigned y=0;y<DJ_MOVIE_H;y++)
-        memcpy(movie7.pixels[next]+y*DJ_MOVIE_W*2,t->sys+(size_t)y*t->pitch,DJ_MOVIE_W*2);
+    if(!poses.enabled){movie7.ready=0;movie7.last_ms=0;return;}
     movie7.ready=poses.enabled && movie7.last_ms && movie7.frame+1==vk.frame && movie7.format==(unsigned)t->format &&
-        now-movie7.last_ms<=65 && dj_same_shot(movie7.pixels[next],movie7.pixels[movie7.slot],t->format==0x25);
+        now-movie7.last_ms<=65 && dj_shot13(movie7.rgba[next],movie7.rgba[movie7.slot]);
     movie7.bound=0;movie7.frame=vk.frame;movie7.slot=next;movie7.at=at;
     movie7.last_ms=now;movie7.image=t->img;movie7.format=(unsigned)t->format;
 }
@@ -2087,7 +2097,7 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *s, UINT lvl)
     if(!lvl && t->width==DJ_MOVIE_W && t->height==DJ_MOVIE_H &&
        (t->format==0x24 || t->format==0x25) && t->sys && t->pitch>=DJ_MOVIE_W*2){
         movie7.ready=0;
-        if(poses.enabled)converted=(uint8_t*)movie7.original;
+        if(poses.enabled)converted=(uint8_t*)movie7.rgba[movie7.slot^1];
     }
 #endif
     if (!convert_level(t, lvl, converted))
@@ -3679,7 +3689,7 @@ acquire_pose:
     int async = !midpoint && s_vk_frame_count > 1 && !s_vk_wide_rings && !shot
              && (!have || s_vk_present_ready);
 #if defined(__ANDROID__)
-    if(midpoint && !movie_ready7()){
+    if(midpoint && !movie_ready7() && !sprites13.moving){
         VkFrameSlot *slot=&s_vk_frames[s_vk_frame_slot];
         poses.split9=s_vk_frame_count==2 && s_vk_present_ready && !shot &&
             !s_vk_wide_rings && split_ready12(slot) && pose_split9();
@@ -3746,7 +3756,8 @@ acquire_pose:
     if(accepted)dj_pose_present(midpoint);
     if(midpoint && accepted && poses.enabled) {
         if(!pose_replay())return D3DERR_INVALIDCALL;
-        midpoint=0;replayed=1;have=0;shot=0;measured_present_ns=0;
+        midpoint=movie_ready7() && movie7.phase<movie7.steps;
+        replayed=1;have=0;shot=0;measured_present_ns=0;
         goto acquire_pose;
     }
     fg_history_finish(&poses.history,accepted && poses.enabled && !poses.interrupted);
@@ -3929,7 +3940,20 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *s, D3DPRIMITIVETY
         return D3DERR_INVALIDCALL;
     vkCmdBindVertexBuffers(vk.cmd, 0, 1, &vk.vtx.buf, &vat);
 #if defined(__ANDROID__)
-    if(poses.enabled)pose_capture(3,vat,0,count,0,0,NULL);
+    if(poses.enabled){
+        pose_capture(3,vat,0,count,0,0,NULL);
+        if(sprites13.menu && count<=6 && (pt!=D3DPT_TRIANGLEFAN || prims<=2)){
+            uint64_t key=vk.tex[0]?(uint64_t)(uintptr_t)vk.tex[0]->img:0;
+            if(pt==D3DPT_TRIANGLEFAN){
+                uint8_t expanded[168];
+                for(unsigned j=0;j<prims;j++){
+                    memcpy(expanded+j*84,src,28);
+                    memcpy(expanded+j*84+28,src+(j+1)*28,56);
+                }
+                sprite_capture13(expanded,count,key,vat);
+            }else sprite_capture13(src,count,key,vat);
+        }
+    }
 #endif
     vkCmdDraw(vk.cmd, count, 1, 0, 0);
     return D3D_OK;

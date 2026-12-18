@@ -168,6 +168,8 @@ Java_org_defjamffny_android_DefJamActivity_nativeSetFrameLimit(JNIEnv *env, jcla
     atomic_store(&s_frame_limit, fps >= 30 && fps <= 165 ? fps : 0);
 }
 
+extern int netplay_active(void);
+static _Atomic int target13;
 void defjam_android_pace_present(void)
 {
     static uint64_t next;
@@ -177,6 +179,11 @@ void defjam_android_pace_present(void)
     int combat138=defjam_android_combat_active();
     if(fps<0)fps=defjam_sched_limit(combat138);
     else fps=defjam_sched_apply_limit138(fps,combat138);
+    int out=atomic_load(&target13);
+    if(out && !netplay_active()){
+        int requested=out==30 || (out==60 && combat138)?30:60;
+        fps=defjam_sched_apply_limit138(requested,combat138);
+    }
     defjam_power25_work_end(fps);
     if (fps != previous) {
         next = 0; previous = fps;
@@ -213,10 +220,14 @@ void defjam_android_present_observed(uint64_t present_ns,int accepted) {
     defjam_monitor_frame((uint64_t)t.tv_sec*1000000000ull+t.tv_nsec,combat,defjam_sched_limit(combat),present_ns);
 }
 // Only the render thread records output. Keep simulation and power telemetry at source rate.
-extern int netplay_active(void);
+
 static _Atomic int pose_enabled, pose_millihz, pose_blocked, pose_output, pose_source;
 static _Atomic uint64_t pose_last_present;
 void dj_pose_enable(int on) { atomic_store(&pose_enabled,on); }
+void dj_output13(int out){
+    atomic_store(&target13,out);
+    dj_pose_enable(out>30);
+}
 static _Atomic uint64_t movie_stamp7;
 static int movie_active7(void){
     uint64_t stamp=atomic_load(&movie_stamp7),now=input_now_ns();
@@ -228,30 +239,23 @@ int dj_movie_note(void){
     atomic_store(&movie_stamp7,input_now_ns());
     return 1;
 }
-int dj_movie_only7(void){return !defjam_android_combat_active();}
+int dj_movie_only7(void){return !defjam_android_combat_active() && movie_active7();}
+int dj_menu13(void){return !defjam_android_combat_active() && !movie_active7();}
 static int pose_requested(void) {
     return atomic_load(&pose_enabled) && !atomic_load(&pose_blocked)
-        && (defjam_android_combat_active() || movie_active7()) && !netplay_active();
+        && !netplay_active() && !pc_ui_overlay_open()
+        && (atomic_load(&target13)==120 || defjam_android_combat_active() || movie_active7());
 }
-static int pose_target(void) {
-    if(dj_movie_only7() && movie_active7())return 60;
-    int limit=atomic_load(&s_frame_limit);
-    int cap=limit<0?defjam_sched_limit(1):defjam_sched_apply_limit138(limit,1);
-    /* Original keeps its existing guest timing. Request a suitable display
-     * rate using accepted source frames, never the doubled output. */
-    if(!cap){
-        static _Atomic int target=60;
-        int source=atomic_load(&pose_source);
-        if(source>32000)atomic_store(&target,120);
-        else if(source<29000)atomic_store(&target,60);
-        return atomic_load(&target);
-    }
-    return cap==30?60:cap==60?120:0;
+static int pose_target(void){
+    return atomic_load(&target13)==120?120:60;
+}
+int dj_movie_steps13(void){
+    return pose_target()==120 && atomic_load(&pose_millihz)>=119000?4:2;
 }
 int dj_pose_allowed(void) {
     if(!pose_requested())return 0;
     int hz=pose_target();
-    return hz && atomic_load(&pose_millihz)>=hz*1000-1000;
+    return atomic_load(&pose_millihz)>=hz*1000-1000;
 }
 /* Only spend slack before an early midpoint. The existing source limiter
  * remains responsible for original frames and simulation timing. */
@@ -285,7 +289,7 @@ void dj_pose_present(int middle) {
         if(middle)++mids9;else ++originals9;
         if(now-window9>=2000000000ull){
             double sec=(double)(now-window9)*1e-9;
-            fprintf(stderr,"[FPS12] combat=%d seconds=%.3f originals=%u midpoints=%u output_fps=%.2f gaps_gt25ms=%u max_gap_ms=%.2f\n",
+            fprintf(stderr,"[FPS13] combat=%d seconds=%.3f originals=%u midpoints=%u output_fps=%.2f gaps_gt25ms=%u max_gap_ms=%.2f\n",
                 combat9,sec,originals9,mids9,(originals9+mids9)/sec,gaps9,(double)peak9*1e-6);
             window9=now;originals9=mids9=gaps9=0;peak9=0;
         }
@@ -307,10 +311,7 @@ JNIEXPORT void JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerDis
 JNIEXPORT jint JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerState25(JNIEnv *env,jclass cls){
     (void)env;(void)cls;int base=defjam_power25_ui();
     int target=pose_requested()?pose_target():0;
-    /* Keep 120 Hz through short combat/menu transitions, so the first
-     * fight frames need not wait for a display mode switch. */
-    if(!target && atomic_load(&pose_enabled) && !atomic_load(&pose_blocked)
-       && !netplay_active() && defjam_sched_limit(1)==60)target=120;
+    if(atomic_load(&target13)==120 && !atomic_load(&pose_blocked) && !netplay_active())target=120;
     return target?((1<<20)|(1<<21)|2|(target<<8)|(base&1)):base;
 }
 JNIEXPORT jfloatArray JNICALL
