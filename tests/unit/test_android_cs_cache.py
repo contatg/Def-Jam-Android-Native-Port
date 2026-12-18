@@ -41,6 +41,12 @@ static void *worker(void *unused) {
     }
     return NULL;
 }
+static void *loader18(void *unused) {
+    (void)unused;
+    xbox_RtlEnterCriticalSection(&guest[0]);
+    xbox_RtlLeaveCriticalSection(&guest[0]);
+    return NULL;
+}
 int main(void) {
     xbox_RtlInitializeCriticalSection(&guest[0]);
     CRITICAL_SECTION *original=xbox_cs_shadow(&guest[0]);assert(original);
@@ -61,6 +67,37 @@ int main(void) {
     for(unsigned i=0;i<8;++i)assert(!pthread_create(&threads[i],NULL,worker,NULL));
     for(unsigned i=0;i<8;++i)assert(!pthread_join(threads[i],NULL));
     assert(total==8*4000 && original->RecursionCount==0);
+    // Simulate a sleeping loader. An inner release or a different guest lock
+    // must never trigger the boot handoff. Do this after joining all workers.
+    g_xbox_mem_offset=(ptrdiff_t)(uintptr_t)&guest[0]-0x002FB004;
+    assert(boot18_target(&guest[0]) && !boot18_target(&guest[1]));
+    assert(!boot18_waiters && !boot18_handoffs);
+    xbox_RtlEnterCriticalSection(&guest[0]);
+    xbox_RtlLeaveCriticalSection(&guest[0]);
+    assert(!boot18_handoffs);
+    pthread_t loader;
+    xbox_RtlEnterCriticalSection(&guest[0]);
+    assert(!pthread_create(&loader,NULL,loader18,NULL));
+    while(!__atomic_load_n(&boot18_waiters,__ATOMIC_ACQUIRE))sched_yield();
+    xbox_RtlLeaveCriticalSection(&guest[0]);
+    assert(!pthread_join(loader,NULL));
+    assert(!boot18_waiters && boot18_handoffs==(g_cs_single_mode?0u:1u));
+    boot18_handoffs=0;
+    boot18_waiters=1;
+    xbox_RtlEnterCriticalSection(&guest[1]);
+    xbox_RtlLeaveCriticalSection(&guest[1]);
+    xbox_RtlEnterCriticalSection(&guest[0]);
+    xbox_RtlEnterCriticalSection(&guest[0]);
+    xbox_RtlLeaveCriticalSection(&guest[0]);
+    assert(!boot18_handoffs);
+    xbox_RtlLeaveCriticalSection(&guest[0]);
+    assert(boot18_handoffs==(g_cs_single_mode?0u:1u));
+    defjam_boot18_loaded();
+    assert(!boot18_target(&guest[0]));
+    xbox_RtlEnterCriticalSection(&guest[0]);
+    xbox_RtlLeaveCriticalSection(&guest[0]);
+    assert(boot18_handoffs==(g_cs_single_mode?0u:1u));
+    boot18_waiters=0;
     assert(g_cs_enters==g_cs_leaves);
 }
 ''')

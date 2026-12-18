@@ -517,6 +517,25 @@ static void xbox_cs_clear_owner(CRITICAL_SECTION* cs)
     }
 }
 
+#if defined(__ANDROID__)
+#include <time.h>
+/* USA boot loader and main thread share this recursive guest lock. On a
+ * single guest CPU the presenter can re-acquire it for thousands of frames
+ * before the sleeping loader runs. Keep the lock itself and all predicates. */
+static unsigned boot18_done, boot18_waiters, boot18_handoffs;
+static int boot18_target(PRTL_CRITICAL_SECTION key)
+{
+    return (uintptr_t)key-(uintptr_t)g_xbox_mem_offset==0x002FB004u &&
+           !__atomic_load_n(&boot18_done,__ATOMIC_ACQUIRE);
+}
+void defjam_boot18_loaded(void)
+{
+    if(!__atomic_exchange_n(&boot18_done,1,__ATOMIC_ACQ_REL))
+        fprintf(stderr,"[BOOT18] loader ready, contested releases=%u\n",
+                __atomic_load_n(&boot18_handoffs,__ATOMIC_RELAXED));
+}
+#endif
+
 VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 {
     CRITICAL_SECTION* cs = xbox_cs_shadow(CriticalSection);
@@ -532,6 +551,14 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
         xbox_cs_note_owner(cs);
         return;
     }
+#if defined(__ANDROID__)
+    int waiting18=boot18_target(CriticalSection);
+    struct timespec before18={0};
+    if(waiting18){
+        clock_gettime(CLOCK_MONOTONIC,&before18);
+        __atomic_fetch_add(&boot18_waiters,1,__ATOMIC_RELEASE);
+    }
+#endif
     if (InterlockedIncrement(&g_cs_contention_reports) <= 16) {
         fprintf(stderr, "  [CS] thread %lu waiting on guest lock 0x%08X"
                         " (held by thread %lu)\n",
@@ -562,6 +589,17 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
         fflush(stderr);
     }
     EnterCriticalSection(cs);
+#if defined(__ANDROID__)
+    if(waiting18){
+        __atomic_fetch_sub(&boot18_waiters,1,__ATOMIC_RELEASE);
+        struct timespec after18;
+        if(before18.tv_sec && !clock_gettime(CLOCK_MONOTONIC,&after18)){
+            long long ms=(after18.tv_sec-before18.tv_sec)*1000LL+
+                         (after18.tv_nsec-before18.tv_nsec)/1000000LL;
+            if(ms>=250)fprintf(stderr,"[BOOT18] long loader lock wait %lld ms\n",ms);
+        }
+    }
+#endif
     xbox_cs_note_owner(cs);
     if (g_cs_contention_reports <= 16) {
         fprintf(stderr, "  [CS] thread %lu acquired 0x%08X\n",
@@ -583,7 +621,24 @@ VOID __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
 #endif
         crt_lock_trace("drop", CriticalSection);
         xbox_cs_clear_owner(cs);
+#if defined(__ANDROID__)
+        int give_turn18=0;
+        if(boot18_target(CriticalSection)){
+            XBOX_CS_SLOT *slot=xbox_cs_slot_of(cs);
+            give_turn18=slot && !slot->depth &&
+                __atomic_load_n(&boot18_waiters,__ATOMIC_ACQUIRE)!=0;
+        }
+#endif
         LeaveCriticalSection(cs);
+#if defined(__ANDROID__)
+        if(give_turn18){
+            /* One bounded scheduling opportunity after the outermost unlock.
+             * Never wait for an acknowledgement or hold the lock while sleeping. */
+            const struct timespec pause18={0,100000};
+            __atomic_fetch_add(&boot18_handoffs,1,__ATOMIC_RELAXED);
+            nanosleep(&pause18,NULL);
+        }
+#endif
     }
 }
 

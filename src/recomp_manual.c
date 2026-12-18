@@ -574,6 +574,12 @@ static void funccall_hook(void)
         text[i] = c;
     }
     text[i] = 0;
+#if defined(__ANDROID__)
+    if(!strcmp(text,"Game.FEScreenLoaded(loader)") || !strncmp(text,"Control.GetScreenInfo(",22)){
+        extern void defjam_boot18_loaded(void);
+        defjam_boot18_loaded();
+    }
+#endif
     if (printed++ < 4000)
         fprintf(stderr, "[FUNCCALL] %s\n", text);
     /* The play-test recorder keeps every one, with its time (the log stops at 4000). */
