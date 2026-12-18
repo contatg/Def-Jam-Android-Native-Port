@@ -28,6 +28,24 @@ public final class DefJamActivity extends SDLActivity {
     private static final String ROOT_NAME = "DefJamFFNY";
     private final Handler hudHandler = new Handler(Looper.getMainLooper());
     private FrameHudView fpsView;
+    private View boot8;
+    private static native boolean nativePresented8();
+    private final Runnable reveal8=new Runnable(){
+        public void run(){
+            if(boot8==null || isFinishing() || isDestroyed())return;
+            boolean ready=false;
+            try{ ready=nativePresented8(); }catch(UnsatisfiedLinkError unavailable){ready=true;}
+            if(!ready && android.os.SystemClock.uptimeMillis()-started8<15000){
+                hudHandler.postDelayed(this,80);
+                return;
+            }
+            if(boot8.getParent() instanceof ViewGroup)((ViewGroup)boot8.getParent()).removeView(boot8);
+            boot8=null;
+            hideBars();
+            android.util.Log.i("DefJamBoot","first present observed="+ready+" elapsedMs="+(android.os.SystemClock.uptimeMillis()-started8));
+        }
+    };
+    private final long started8=android.os.SystemClock.uptimeMillis();
     private boolean activityPaused;
     private long monitorLast;
     private VirtualControlsView controls;
@@ -299,8 +317,21 @@ public final class DefJamActivity extends SDLActivity {
         // Libraries are loaded by SDL before arguments; prepare only before game boot.
         try { GraphicsMenu147.ensure(root()); android.util.Log.i("GRAPHICS147","Original Options GRAPHICS ready"); }
         catch(java.io.IOException|RuntimeException ex) { android.util.Log.w("GRAPHICS147","Original Options menu preparation failed; original archive retained",ex); }
-        try { OnlineArtInstaller.ensure(this,root()); }
-        catch(java.io.IOException|RuntimeException ex) { android.util.Log.w("ONLINE-ART126","Artwork remains optional; retry on next launch",ex); }
+        // On first launch the installer publishes a complete staged directory.
+        // Do not stall SDL for hundreds of optional PNGs. Refresh an existing
+        // cache synchronously to avoid replacing assets under active readers.
+        final android.content.Context app=getApplicationContext();
+        final File data8=root();
+        Runnable art8=()->{
+            try { OnlineArtInstaller.ensure(app,data8); }
+            catch(java.io.IOException|RuntimeException ex) { android.util.Log.w("ONLINE-ART126","Artwork remains optional; retry on next launch",ex); }
+        };
+        if(getIntent().getBooleanExtra("open_online",false) || OnlineArtInstaller.directory(app).exists())
+            art8.run();
+        else new Thread(()->{
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            art8.run();
+        },"OfflineArtCache").start();
         nativeSetOnlineArtRoot(OnlineArtInstaller.directory(this).getAbsolutePath());
         List<String> args = new ArrayList<>();
         args.add("--root=" + root().getAbsolutePath());
@@ -339,6 +370,7 @@ public final class DefJamActivity extends SDLActivity {
         forceLandscape();
         new File(root(), "game").mkdirs();
         super.onCreate(state);
+        GameWindow8.apply(this);
         OnlineAccount133.init(this,true);
         voice133=new VoiceChat133(this);
         menuEntry137=new OnlineMenuEntry137(this);
@@ -366,6 +398,12 @@ public final class DefJamActivity extends SDLActivity {
             hudHandler.post(fpsUpdate);
         }
         installQuickBar();
+        FrameLayout loading=new FrameLayout(this);
+        loading.setBackgroundColor(android.graphics.Color.BLACK);
+        loading.addView(new android.widget.ProgressBar(this),new FrameLayout.LayoutParams(dp(36),dp(36),Gravity.CENTER));
+        boot8=loading;
+        addContentView(loading,new ViewGroup.LayoutParams(-1,-1));
+        hudHandler.post(reveal8);
         online = new OnlinePanel(this);
         if(getIntent().getBooleanExtra("open_online",false))online.showWhenReady();
         applyStartStyle();
@@ -562,6 +600,7 @@ public final class DefJamActivity extends SDLActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        GameWindow8.apply(this);
         OnlineAccount133.gameForeground(true);
         if(voice133!=null)voice133.resume();
         activityPaused=false;
@@ -581,8 +620,9 @@ public final class DefJamActivity extends SDLActivity {
         }
         touchIdle.reset(android.os.SystemClock.uptimeMillis());
         refreshGamepadVisibility();
+        if(boot8!=null)boot8.bringToFront();
         forceLandscape();
-        hudHandler.postDelayed(this::forceLandscape, 250);
+        getWindow().getDecorView().post(this::hideBars);
     }
 
     @Override protected void onPause() {
@@ -627,14 +667,5 @@ public final class DefJamActivity extends SDLActivity {
         }
     }
 
-    @SuppressWarnings("deprecation") private void hideBars() {
-        if (Build.VERSION.SDK_INT < 30) {
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE); return;
-        }
-        WindowInsetsController c = getWindow().getInsetsController();
-        if (c != null) { c.hide(WindowInsets.Type.systemBars()); c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); }
-    }
+    private void hideBars() { GameWindow8.apply(this); }
 }

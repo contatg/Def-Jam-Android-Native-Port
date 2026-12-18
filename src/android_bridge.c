@@ -264,6 +264,10 @@ void dj_wait_midpoint7(void) {
     struct timespec t={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
     clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,NULL);
 }
+JNIEXPORT jboolean JNICALL Java_org_defjamffny_android_DefJamActivity_nativePresented8(JNIEnv *env,jclass cls){
+    (void)env;(void)cls;
+    return atomic_load(&pose_last_present)!=0 ? JNI_TRUE : JNI_FALSE;
+}
 void dj_pose_present(int middle) {
     static uint64_t start;
     static unsigned frames,extra;

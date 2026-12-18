@@ -102,17 +102,18 @@ public final class LauncherActivity extends Activity {
     protected void onCreate(Bundle state) {
         forceLandscape();
         super.onCreate(state);
+        GameWindow8.apply(this);
         UiText.setLanguage(prefs().getString("ui_language", "en"));
         migrateFromBrokenLayout();
         if(!prefs().getBoolean("fg34_settings_migrated",false))prefs().edit().remove("lsfg27_pending").remove("lsfg27_clear_effects").putBoolean("fg34_settings_migrated",true).apply();
         if (!prefs().getBoolean("v13_recovery", false)) {
             prefs().edit().putBoolean("framegen", false).putBoolean("parallel_vertices", false)
-                    .putBoolean("v13_recovery", true).commit();
+                    .putBoolean("v13_recovery", true).apply();
         }
         // Fixed mobile rendering policy. Replace old saved choices on every
         // launcher start; neither setting is exposed as an editable control.
         prefs().edit().putBoolean("async_render", true)
-                .putBoolean("parallel_vertices", false).commit();
+                .putBoolean("parallel_vertices", false).apply();
         prefs().edit().remove("lsfg27_pending").putBoolean("framegen",false).apply();
         requestedAccess = state != null && state.getBoolean("requestedAccess");
         importing = state != null && state.getBoolean("importing");
@@ -126,6 +127,7 @@ public final class LauncherActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        GameWindow8.apply(this);
         if(isFinishing() || opening)return;
         if(!hasStorage()){
             if(requestedAccess){finish();return;}
@@ -142,7 +144,7 @@ public final class LauncherActivity extends Activity {
         }
         opening=true;
         CrashReport35.collect(this);
-        OnlineArtInstaller.hideLegacy(this,root());
+        // OnlineArtInstaller.ensure handles legacy media once in the game process.
         if(getIntent().getBooleanExtra("restart_game148",false)){
             getIntent().removeExtra("restart_game148");
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(

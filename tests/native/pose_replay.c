@@ -60,6 +60,25 @@ static void record(float x,int shader){
 }
 static float value(void){float x;memcpy(&x,memory+16,4);return x;}
 int main(void){
+ float previous[16]={0},current[16]={0};
+ for(unsigned lane=0;lane<16;lane++){
+   current[lane]=1.25f;assert(fg_safe16(previous,current));
+   current[lane]=2.f;assert(!fg_safe16(previous,current));
+   current[lane]=NAN;assert(!fg_safe16(previous,current));
+   current[lane]=-INFINITY;assert(!fg_safe16(previous,current));
+   current[lane]=0;
+ }
+ unsigned rng=42;
+ for(unsigned k=0;k<10000;k++){
+   int safe=1;
+   for(int j=0;j<16;j++){
+     rng=rng*1664525u+1013904223u;
+     float a=previous[j]=((int)(rng%5000)-2500)*.01f;
+     float b=current[j]=a+((int)((rng>>16)%360)-180)*.01f;
+     if(fabsf(b-a)>1.f+.25f*fmaxf(fabsf(a),fabsf(b)))safe=0;
+   }
+   assert(fg_safe16(previous,current)==safe);
+ }
  vk.emitted_scissor_valid=1;vk.ubo.map=memory;vk.ubo.size=sizeof memory;
  record(0,1);assert(!pose_prepare(0));fg_history_finish(&poses.history,1);
  record(1,1);assert(pose_prepare(0));assert(value()==.5f);
