@@ -21,7 +21,8 @@ typedef struct {
 } FgEntry;
 typedef struct {
     FgEntry *previous, *current;
-    unsigned previous_n, current_n, paired, moving, cursor;
+    unsigned previous_n, current_n, paired, moving, found;
+    uint16_t head[2048], next[FG_DRAWS];
     int failed;
 } FgHistory;
 static inline uint64_t fg_hash(const void *ptr, size_t n, uint64_t hash)
@@ -41,7 +42,19 @@ static inline int fg_history_alloc(FgHistory *h)
     return 1;
 }
 static inline void fg_history_begin(FgHistory *h)
-{ h->cursor=h->current_n=h->paired=h->moving=0; h->failed=0; }
+{
+    h->current_n=h->paired=h->moving=h->found=0;h->failed=0;
+}
+static inline void fg_index_previous(FgHistory *h)
+{
+    memset(h->head,0,sizeof h->head);
+    /* Reverse insertion preserves occurrence order for repeated geometry. */
+    for(unsigned i=h->previous_n;i>0;--i){
+        uint64_t key=h->previous[i-1].key;
+        unsigned slot=(unsigned)(key^(key>>32))&2047u;
+        h->next[i-1]=h->head[slot];h->head[slot]=(uint16_t)i;
+    }
+}
 static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset, const float *values)
 {
     FgEntry *e, *p;
@@ -50,12 +63,16 @@ static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset
     e=&h->current[h->current_n++];
     e->key=key; e->offset=offset; e->paired=e->changed=0;
     memcpy(e->constants,values,sizeof e->constants);
-    /* Bounded, one-to-one matching in draw order. A missing effect or an
-     * extra prop should not invalidate all subsequent character draws. */
-    unsigned m=h->cursor;
-    while(m<h->previous_n && m-h->cursor<8 && h->previous[m].key!=key)++m;
-    if(m>=h->previous_n || m-h->cursor>=8)return;
-    p=&h->previous[m];e->match=m;h->cursor=m+1;
+    /* Index the complete previous frame. A reordered draw or a missing
+     * run of geometry cannot strand all later matches behind one cursor. */
+    if(!h->previous_n)return;
+    if(!n)fg_index_previous(h);
+    uint16_t *link=&h->head[(unsigned)(key^(key>>32))&2047u];
+    while(*link && h->previous[*link-1].key!=key)link=&h->next[*link-1];
+    if(!*link)return;
+    unsigned m=*link-1;
+    *link=h->next[m];
+    ++h->found;p=&h->previous[m];e->match=m;
     if(!memcmp(e->constants,p->constants,sizeof e->constants)){
         e->paired=1;++h->paired;return;
     }

@@ -93,5 +93,17 @@ int main(void){
  assert(fg_history_ready(&h)&&h.paired==4);
  fg_history_write(&h,memory,sizeof memory,1);assert(value()==1.25f);
  fg_history_write(&h,memory,sizeof memory,0);assert(value()==1.5f);
+ fg_history_free(&h);assert(fg_history_alloc(&h));
+ for(unsigned i=0;i<32;i++){c[0]=i;fg_history_record(&h,i*2048u,16+i*3072,c);}
+ fg_history_finish(&h,1);
+ for(unsigned i=0;i<32;i++){
+   unsigned j=(i+13)%32;c[0]=j+.25f;
+   fg_history_record(&h,j*2048u,16+i*3072,c);
+   assert(h.current[i].match==j);
+ }
+ assert(h.paired==32 && fg_history_ready(&h));
+ fg_history_record(&h,13*2048u,16,c);assert(h.paired==32);
+ fg_history_finish(&h,0);
+ fg_history_record(&h,0,16,c);assert(!h.paired);
  fg_history_free(&h);return 0;
 }

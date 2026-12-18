@@ -75,6 +75,7 @@ static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
     fg_history_record(h,id,d->offsets[1],constants);
 }
 #include <stdatomic.h>
+#include <stdio.h>
 static _Atomic int replay_reason;
 int dj_pose_reason(void){return atomic_load_explicit(&replay_reason,memory_order_relaxed);}
 static int pose_prepare(int overlayActive) {
@@ -89,6 +90,18 @@ static int pose_prepare(int overlayActive) {
     else if(s_upscale144 || s_filter144 || s_spatial34 || getenv("RECOMP_WINDOW_SHOT"))reason=9;
     else if(!fg_history_ready(&poses.history))reason=poses.history.failed?6:!poses.history.current_n?10:!poses.history.moving?11:12;
     if(!reason && !pose_snapshot(poses.preserve,0))reason=13;
+    if(poses.enabled){
+        static ULONGLONG report;
+        static unsigned frames,prepared,entries,found,safe,moving;
+        ++frames;prepared+=!reason;
+        entries+=poses.history.current_n;found+=poses.history.found;
+        safe+=poses.history.paired;moving+=poses.history.moving;
+        if(now-report>=2000){
+            fprintf(stderr,"[POSE6] frames=%u prepared=%u entries=%u keys=%u safe=%u moving=%u last_reason=%d\n",
+                    frames,prepared,entries,found,safe,moving,reason);
+            frames=prepared=entries=found=safe=moving=0;report=now;
+        }
+    }
     atomic_store_explicit(&replay_reason,reason,memory_order_relaxed);
     if(reason)return 0;
     fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
