@@ -266,6 +266,8 @@ Java_org_defjamffny_android_DefJamActivity_nativeFrameStats(JNIEnv *env,jclass c
         if(pose_requested())values[8]=atomic_load(&pose_output)/1000.f;
     }
     if(atomic_load(&pose_enabled)){
+        extern int dj_pose_reason(void);
+        values[7]=dj_pose_reason();
         values[9]=!pose_requested()?1:!pose_target()?2:!dj_pose_allowed()?3:values[8]>0?5:4;
     }
     jfloatArray result=(*env)->NewFloatArray(env,10);

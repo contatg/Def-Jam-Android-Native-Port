@@ -18,8 +18,8 @@ static struct {
  VkRect2D emitted_scissor;VkPipeline bound_pipe;VkDescriptorSet bound_set;
  struct { unsigned char *map; unsigned size; } ubo;
 } vk;
-static int s_vk_wide_rings,s_surface_lost,s_upscale144,s_filter144,s_spatial34,s_have_overlay;
-static struct{int (*active)(void*);void *user;} s_overlay;
+static int s_vk_wide_rings,s_surface_lost,s_upscale144,s_filter144,s_spatial34;
+
 int dj_pose_allowed(void){return allowed;}
 #define GetTickCount64() ((uint64_t)clock_ms)
 #define vkResetCommandPool(...) 0
@@ -50,18 +50,18 @@ static void record(float x,int shader){
 static float value(void){float x;memcpy(&x,memory+16,4);return x;}
 int main(void){
  vk.emitted_scissor_valid=1;vk.ubo.map=memory;vk.ubo.size=sizeof memory;
- record(0,1);assert(!pose_prepare());fg_history_finish(&poses.history,1);
- record(1,1);assert(pose_prepare());assert(value()==.5f);
+ record(0,1);assert(!pose_prepare(0));fg_history_finish(&poses.history,1);
+ record(1,1);assert(pose_prepare(0));assert(value()==.5f);
  assert(pose_replay() && value()==1 && draws==2 && clears==1);
  fg_history_finish(&poses.history,1);
- clock_ms+=17;record(1.1f,1);assert(pose_prepare());assert(pose_replay());
+ clock_ms+=17;record(1.1f,1);assert(pose_prepare(0));assert(pose_replay());
  fg_history_finish(&poses.history,1);
- record(1.2f,2);assert(!pose_prepare());
- record(99,1);assert(!pose_prepare());
- record(1.2f,1);vk.retired_n=1;assert(!pose_prepare());vk.retired_n=0;
- record(1.2f,1);allowed=0;assert(!pose_prepare());
- allowed=1;record(1.2f,1);clock_ms+=100;assert(!pose_prepare());
- poses.interrupted=1;record(1.2f,1);assert(!pose_prepare());
+ record(1.2f,2);assert(!pose_prepare(0));assert(dj_pose_reason()==11);
+ record(99,1);assert(!pose_prepare(0));
+ record(1.2f,1);vk.retired_n=1;assert(pose_prepare(0));assert(pose_replay());vk.retired_n=0;
+ record(1.2f,1);allowed=0;assert(!pose_prepare(0));
+ allowed=1;record(1.2f,1);clock_ms+=100;assert(!pose_prepare(0));assert(dj_pose_reason()==8);
+ poses.interrupted=1;record(1.2f,1);assert(!pose_prepare(0));
  pose_reset();
  FgHistory h={0};assert(fg_history_alloc(&h));
  for(unsigned i=0;i<5;i++){c[0]=(float)i;fg_history_record(&h,i,16+i*3072,c);}

@@ -34,6 +34,15 @@ final class FrameHudView extends View {
                 state==2?UiText.tr("set 30/60","use 30/60","usa 30/60"):
                 state==3?UiText.tr("display Hz","Hz da tela","Hz pantalla"):
                 UiText.tr("scene","cena","escena");
+            if(state==4)switch((int)values[7]){
+                case 6: status="buffer";break;
+                case 7: status="clear";break;
+                case 8: status=">65 ms";break;
+                case 9: status=UiText.tr("filter","filtro","filtro");break;
+                case 10: status=UiText.tr("no pose","sem pose","sin pose");break;
+                case 11: status=UiText.tr("no motion","sem movimento","sin movimiento");break;
+                case 12: status=UiText.tr("match <75%","pares <75%","pares <75%");break;
+            }
             compactRate+=" | "+status;
             detail+=" | "+status;
         }

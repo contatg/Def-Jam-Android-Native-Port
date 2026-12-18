@@ -772,7 +772,8 @@ typedef struct {
     float current[16][4];
     const uint8_t *mem;
     const uint32_t *inline_buf, *indices;
-    uint32_t inline_count, used, per;
+    uint32_t inline_count, used, per, firstIndex, lastIndex;
+    int sequential;
     int inline_active, fast;
     float *out;
 } NvAndroidGatherJob;
@@ -832,8 +833,7 @@ static unsigned android_vertex_threads(void)
 }
 static PackEntry138 *android_pack_probe138(const NvAndroidGatherJob *j,uint32_t total,int *hit){
     *hit=0;if(!s_pack_enabled138||!j->fast||!total)return NULL;
-    uint32_t min=UINT32_MAX,max=0;
-    for(uint32_t i=0;i<total;i++){uint32_t v=j->indices[i];if(v<min)min=v;if(v>max)max=v;}
+    uint32_t min=j->firstIndex,max=j->lastIndex;
     struct {VertexAttr attr[16];float current[16][4];uint32_t used,per,total,fast,inline_active;} key;
     memset(&key,0,sizeof key);memcpy(key.attr,j->attr,sizeof key.attr);memcpy(key.current,j->current,sizeof key.current);
     key.used=j->used;key.per=j->per;key.total=total;key.fast=j->fast;key.inline_active=j->inline_active;
@@ -888,7 +888,7 @@ static void android_gather_range(void *arg, uint32_t begin, uint32_t end)
     uint8_t active[16];
     const uint8_t *float_base[16] = {0};
     uint8_t components[16] = {0};
-    uint32_t min_index = UINT32_MAX, max_index = 0;
+    uint32_t min_index = job->firstIndex, max_index = job->lastIndex;
     uint32_t count = 0;
     int has_float_stream = 0;
     if (begin >= end) return;
@@ -903,11 +903,7 @@ static void android_gather_range(void *arg, uint32_t begin, uint32_t end)
          * assembled vertex descriptions do. A valid float stream can be
          * copied directly; no per-component decode or repeated VA check.
          * Other formats and any questionable span keep the original decoder. */
-        for (uint32_t v = begin; v < end; ++v) {
-            uint32_t index = job->indices[v];
-            if (index < min_index) min_index = index;
-            if (index > max_index) max_index = index;
-        }
+        /* Bounds were validated for the complete batch before dispatch. */
         for (uint32_t k = 0; k < count; ++k) {
             const VertexAttr *a = &job->attr[active[k]];
             uint32_t n = a->size < 4 ? a->size : 4;
@@ -936,6 +932,12 @@ static void android_gather_range(void *arg, uint32_t begin, uint32_t end)
                 merged = 0;
         if (merged) {
             uint32_t stride = job->attr[active[0]].stride;
+            if(job->sequential && stride==count*16u){
+                memcpy(job->out+(size_t)begin*count*4,
+                       float_base[0]+(size_t)job->indices[begin]*stride,
+                       (size_t)(end-begin)*stride);
+                return;
+            }
 #define COPY_FLOAT_VERTEX(BYTES) \
             for (uint32_t v = begin; v < end; ++v) \
                 memcpy(job->out + (size_t)v * job->per * 4, \
@@ -3502,6 +3504,7 @@ static void draw_primitive(void)
              * lines, or a program the GPU side has refused. */
             static float    gv[NV_MAX_INDICES * 16 * 4];
             static uint16_t gtri[NV_MAX_INDICES * 3];
+            uint16_t *draw_indices=gtri;
             uint32_t gnv = 0, gnt = 0;
             float gsu = 1.0f, gsv = 1.0f;
             int gpu = 0;
@@ -3533,7 +3536,8 @@ static void draw_primitive(void)
                 {
                     static uint32_t unique[NV_MAX_INDICES];
                     NvAndroidGatherJob job;
-                    uint32_t per = 0;
+                    uint32_t per = 0, lowest=UINT32_MAX, highest=0;
+                    int sequential=1;
                     unsigned parts;
                     unsigned requested = android_vertex_threads();
                     for (k = 0; k < cnt; ++k) {
@@ -3541,6 +3545,9 @@ static void draw_primitive(void)
                         if (gm_gen[slot] == gm_cur && gm_tag[slot] == vi) {
                             lidx[k] = gm_val[slot]; continue;
                         }
+                        if(vi<lowest)lowest=vi;
+                        if(vi>highest)highest=vi;
+                        if(gnv && (uint64_t)unique[0]+gnv!=vi)sequential=0;
                         unique[gnv] = vi;
                         gm_tag[slot] = vi; gm_gen[slot] = gm_cur;
                         gm_val[slot] = lidx[k] = (uint16_t)gnv++;
@@ -3553,6 +3560,7 @@ static void draw_primitive(void)
                     job.inline_active = s_gpu.inline_active;
                     job.fast = s_vertex_fast;
                     job.inline_buf = s_gpu.inline_buf; job.inline_count = s_gpu.inline_count;
+                    job.firstIndex=lowest;job.lastIndex=highest;job.sequential=sequential;
                     job.indices = unique; job.used = used; job.per = per ? per : 1; job.out = gv;
                     if(gnv>s_vertex_max)s_vertex_max=gnv;
                     if(gnv<s_vertex_pool.min_batch)++s_vertex_small;else ++s_vertex_eligible;
@@ -3629,13 +3637,10 @@ static void draw_primitive(void)
                  * (the batch dump's "cull 0" on every batch, menus to fights). */
                 switch (s_gpu.prim) {
                 case 1:                     /* points: one index each (point sprites) */
-                    for (k = 0; k < cnt; k++)
-                        gtri[gnt++] = lidx[k];
+                    draw_indices=lidx;gnt=cnt;
                     break;
                 case 5:
-                    for (k = 0; k + 2 < cnt; k += 3) {
-                        gtri[gnt++] = lidx[k]; gtri[gnt++] = lidx[k + 1]; gtri[gnt++] = lidx[k + 2];
-                    }
+                    draw_indices=lidx;gnt=cnt-cnt%3;
                     break;
                 case 6:
                     for (k = 0; k + 2 < cnt; k++) {
@@ -3935,7 +3940,7 @@ static void draw_primitive(void)
                     {
                         uint64_t pf_d0 = defjam_pf_now();
                         unsigned draw123=dj_trace(DJ_DRAW);
-                        (void)pgraph_d3d11_draw_program(gv, gnv, used, gtri, gnt, gsu, gsv);
+                        (void)pgraph_d3d11_draw_program(gv, gnv, used, draw_indices, gnt, gsu, gsv);
                         dj_trace_end(draw123);
                         g_pf_draw_ns += defjam_pf_now() - pf_d0;
                         g_pf_batches++;

@@ -372,7 +372,9 @@ typedef struct { uint64_t key, check; uint32_t id; } ShaderSeen;
 #define SEEN_SLOTS (2 * MAX_SHADERS)
 
 #if defined(__ANDROID__)
-#define FRAME_SET_SLOTS 256
+#define FRAME_SET_SLOTS 1024
+static uint32_t frame_generation;
+static uint32_t set_generation[FRAME_SET_SLOTS];
 /* Like Black's frame-local descriptor map: dynamic UBO offsets are bound
  * separately, so image views + samplers identify a reusable set. */
 typedef struct {
@@ -394,8 +396,16 @@ static FrameSetEntry *frame_set_slot(const VkImageView *views, const VkSampler *
         mixed^=sampler+0x517cc1b727220a95ull+(mixed<<6)+(mixed>>2);
     }
     uint32_t hash=(uint32_t)(mixed^(mixed>>32));
-    for(unsigned i=0;i<FRAME_SET_SLOTS;++i){
-        FrameSetEntry *e=&s_frame_sets[(hash+i)%FRAME_SET_SLOTS];
+    /* Bound the cost even when a scene has many transient materials.
+     * A collision miss falls through to a fresh descriptor allocation. */
+    for(unsigned i=0;i<16;++i){
+        unsigned slot=(hash+i)%FRAME_SET_SLOTS;
+        FrameSetEntry *e=&s_frame_sets[slot];
+        if(set_generation[slot]!=frame_generation){
+            set_generation[slot]=frame_generation;
+            e->set=VK_NULL_HANDLE;
+            return e;
+        }
         if(!e->set||(!memcmp(e->views,views,sizeof e->views)&&!memcmp(e->samplers,samplers,sizeof e->samplers)))return e;
     }
     return NULL; /* Full: retain normal descriptor allocation, never evict a live set. */
@@ -525,6 +535,15 @@ static VkBuffer s_index_bound138;
 static uint64_t s_index_checks138,s_index_skips138;
 static D3D8UniformMemo s_ps_uniform, s_frame_uniform;
 static D3D8PSKey146 s_ps_key146;
+/* Reuse alternating materials within a single uniform ring slice. */
+typedef struct { D3D8PSKey146 key; uint32_t generation,offset; } MaterialSlot;
+static MaterialSlot material_slots[64];
+static unsigned material_slot(const D3D8PSKey146 *key){
+    const unsigned char *bytes=(const unsigned char *)key;
+    uint32_t hash=0;
+    for(size_t i=0;i<sizeof(*key);i+=8)hash=hash*33u+bytes[i];
+    return (hash^(hash>>8))&63u;
+}
 static int s_ps_key_valid146;
 static ProgEntry *s_prog_recent146;
 static uint64_t s_ps_checks146,s_ps_early146,s_prog_checks146,s_prog_hits146,s_comb_hash146;
@@ -826,7 +845,11 @@ static void frame_begin(void)
     VKC(vkResetCommandPool(vk.dev, vk.pool, 0));
     VKC(vkResetDescriptorPool(vk.dev, vk.dpool, 0));
 #if defined(__ANDROID__)
-    memset(s_frame_sets, 0, sizeof s_frame_sets);
+    if(++frame_generation==0){
+        memset(set_generation,0,sizeof set_generation);
+        memset(material_slots,0,sizeof material_slots);
+        frame_generation=1;
+    }
     s_ps_uniform.valid = s_frame_uniform.valid = 0;
     s_ps_key_valid146 = 0;
 #endif
@@ -2219,6 +2242,12 @@ static uint32_t ps_constants(void)
         ++s_ps_early146;++s_uniform_reuses;s_uniform_bytes_saved+=sizeof c;
         return s_ps_uniform.offset;
     }
+    MaterialSlot *material=render_fast_enabled()?&material_slots[material_slot(&key146)]:NULL;
+    if(material && material->generation==frame_generation && frame_generation &&
+       !memcmp(&material->key,&key146,sizeof key146)){
+        ++s_uniform_reuses;s_uniform_bytes_saved+=sizeof c;
+        return material->offset;
+    }
 #endif
     memset(&c, 0, sizeof c);
     if (st) {
@@ -2243,6 +2272,9 @@ static uint32_t ps_constants(void)
     at = ring_take(&vk.ubo, sizeof c, vk.ubo_align);
     do { unsigned upload22=dj_fine22(DJ_UPLOAD22); memcpy(vk.ubo.map + at, &c, sizeof c); dj_trace_end(upload22); } while(0);
 #if defined(__ANDROID__)
+    if(material){
+        material->key=key146;material->generation=frame_generation;material->offset=(uint32_t)at;
+    }
     d3d8_uniform_remember(&s_ps_uniform, &c, sizeof c, (uint32_t)at);
     s_ps_key146=key146;s_ps_key_valid146=1;
     ++s_uniform_copies;
@@ -2650,9 +2682,11 @@ int d3d8_Nv2aProgramDraw(uint32_t hash, const char *hlsl, uint32_t used,
     if (points) {
         uint32_t i;
         vat = ring_take(&vk.vtx, stride * nidx, 16);
+        unsigned gatherUpload=dj_fine22(DJ_UPLOAD22);
         for (i = 0; i < nidx; i++)
-            do { unsigned upload22=dj_fine22(DJ_UPLOAD22); memcpy(vk.vtx.map + vat + stride * i,
-                   (const uint8_t *)verts + stride * (idx[i] < nverts ? idx[i] : 0), stride); dj_trace_end(upload22); } while(0);
+            memcpy(vk.vtx.map + vat + stride * i,
+                   (const uint8_t *)verts + stride * (idx[i] < nverts ? idx[i] : 0), stride);
+        dj_trace_end(gatherUpload);
         topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     } else {
         vat = ring_take(&vk.vtx, stride * nverts, 16);
@@ -3185,12 +3219,12 @@ static int overlay_prepare(uint32_t image)
 /* Draw the host's overlay on the window's image, which is in transfer-destination
  * layout, and leave it ready to present. Returns 0 (image untouched) when there
  * is nothing to draw. */
-static int overlay_draw(uint32_t image)
+static int overlay_draw(uint32_t image,int active)
 {
     VkRenderPassBeginInfo rp = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     D3D8VkOverlayFrame f;
 
-    if (!s_have_overlay || !s_overlay.active(s_overlay.user) || !overlay_prepare(image))
+    if (!active || !overlay_prepare(image))
         return 0;
     image_layout(vk.cmd, vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -3436,7 +3470,7 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
         swapchain_make();
         if (!vk.swap) s_surface_lost = 1;
     }
-    int midpoint=0;
+    int midpoint=0,overlayActive=0;
 #if defined(__ANDROID__)
     int replayed=0;
 acquire_pose:
@@ -3464,7 +3498,17 @@ acquire_pose:
     if (have) {
         VkImageBlit blit;
 #if defined(__ANDROID__)
-        if(!replayed)midpoint=pose_prepare();
+        if(!replayed){
+            overlayActive=s_have_overlay && s_overlay.active(s_overlay.user);
+            midpoint=pose_prepare(overlayActive);
+        }
+        if(midpoint){
+            /* The first fence must not collect textures referenced again by
+             * the second command buffer. Both submissions use the same queue. */
+            for(int i=0;i<vk.retired_n;++i)
+                if(vk.retired[i].after==g_submits_queued+1)
+                    vk.retired[i].after=g_submits_queued+2;
+        }
 #endif
         if(vk.tw==s_alloc_w25&&vk.th==s_alloc_h25)post_apply145();
         VkImage from = vk.color;
@@ -3487,7 +3531,10 @@ acquire_pose:
         blit.srcOffsets[1].z = 1;
         present_rect(vk.swap_ext.width, vk.swap_ext.height, blit.dstOffsets);
         present_clear_and_blit(image, from, &blit);
-        if (overlay_draw(image))
+#if !defined(__ANDROID__)
+        overlayActive=s_have_overlay && s_overlay.active(s_overlay.user);
+#endif
+        if (overlay_draw(image,overlayActive))
             shot = shot_record(image);
         else
             image_layout(vk.cmd, vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,

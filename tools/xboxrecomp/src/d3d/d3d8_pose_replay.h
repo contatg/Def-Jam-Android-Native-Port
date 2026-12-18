@@ -73,14 +73,22 @@ static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
     id=fg_hash(&d->pipeline,sizeof d->pipeline,id);
     fg_history_record(h,id,d->offsets[1],constants);
 }
-static int pose_prepare(void) {
+#include <stdatomic.h>
+static _Atomic int replay_reason;
+int dj_pose_reason(void){return atomic_load_explicit(&replay_reason,memory_order_relaxed);}
+static int pose_prepare(int overlayActive) {
     ULONGLONG now=GetTickCount64();
-    int continuous=poses.previous_ms && now-poses.previous_ms<=50;
+    int continuous=poses.previous_ms && now-poses.previous_ms<=65;
     poses.previous_ms=now;
-    if(!poses.enabled || !continuous || !dj_pose_allowed() || vk.retired_n ||
-       s_vk_wide_rings || s_surface_lost || s_upscale144 || s_filter144 || s_spatial34 ||
-       (s_have_overlay && s_overlay.active(s_overlay.user)) || getenv("RECOMP_WINDOW_SHOT") ||
-       !fg_history_ready(&poses.history))return 0;
+    int reason=0;
+    if(!poses.enabled)reason=poses.interrupted?6:7;
+    else if(!continuous)reason=8;
+    else if(!dj_pose_allowed() || s_surface_lost || overlayActive)reason=1;
+    else if(s_vk_wide_rings)reason=6;
+    else if(s_upscale144 || s_filter144 || s_spatial34 || getenv("RECOMP_WINDOW_SHOT"))reason=9;
+    else if(!fg_history_ready(&poses.history))reason=poses.history.failed?6:!poses.history.current_n?10:!poses.history.moving?11:12;
+    atomic_store_explicit(&replay_reason,reason,memory_order_relaxed);
+    if(reason)return 0;
     fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
     return 1;
 }
