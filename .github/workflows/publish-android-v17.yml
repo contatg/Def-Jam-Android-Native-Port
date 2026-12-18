@@ -1,0 +1,77 @@
+name: Publish verified Android 1.5 APK
+'on':
+  push:
+    branches: [publish-android-v17-95b5e87f]
+    paths: ['.github/workflows/publish-android-v17.yml']
+permissions:
+  contents: write
+concurrency: publish-android-v17
+jobs:
+  release:
+    if: github.repository == 'contatg/Def-Jam-Android-Native-Port'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: v1.5-138-v17
+      SOURCE: 2219e1581cf1aeef1722cedb9faecbfb7c7cb020
+      DIGEST: 95b5e87fb6952b64111faff5e86e5079909e754ecbff4e4e20bcdd64380a6145
+    steps:
+      - name: Verify package and publish release
+        shell: python
+        run: |
+          import base64, hashlib, json, os, pathlib, subprocess, time
+          repo = os.environ["GH_REPO"]
+          source, tag = os.environ["SOURCE"], os.environ["TAG"]
+          def api(path, *args):
+              return subprocess.check_output(["gh", "api", "repos/" + repo + "/" + path, *args])
+          def get(path):
+              for attempt in range(21):
+                  try:
+                      return json.loads(api(path))
+                  except subprocess.CalledProcessError:
+                      if attempt == 20:
+                          raise
+                      time.sleep(min(12,4 * (attempt + 1)))
+          if get("commits/main")["sha"] != source:
+              raise SystemExit("Unexpected main revision")
+          parts = "7b914e4d6539bf327cd17cf7cffdb33990cb8ae0 0385d1872351cdc6cff5400fec95700fbb93d46f f4ad12ac6eb97fb61648c08f9e447bdda189015a 4fce8df861db11ddb88028019251d35d1ddeaadd eb63021dd87624186fb2df7b79daefbc0fa66586 e101ad9ba6f31ac711e2a0d5ee69a5d8c9c80925 4a8f19bf022a601a565763a09cb663bf08312613 8a6e5564b1d352acc5a0b99b68859e74ea858912 d952ff29c8df30294a2315c482be326a61ba30b5 142b068be6015f0fa54a1ce2d6b9176825af458f ed9ef3815316a27106e8ebee25e6c0eac70a2196 1a6a40dae4aa08e9076fe36342f1fceb691aa434 10e7d60c906e42c39c9157ad7ad19a37b3f557f0 88e28f80514dbbd138342d54d41bbbe8ab19fbf2 a9d013c74d1c4e7f46a7452ba83c4993b3e06df5 92c00a45c892200851a15700396b4b89e0d3451e 2e5f74ef8deab0a1a0cef53782cde332374aa0c9 cfd06722b9a26415122d9753dcd6faa8d0e57f9e".split()
+          with open("latest.apk", "wb") as out:
+              for part in parts:
+                  data = get("git/blobs/" + part)
+                  if data["sha"] != part or data["encoding"] != "base64":
+                      raise SystemExit("Unexpected file part")
+                  out.write(base64.b64decode(data["content"]))
+          package = pathlib.Path("latest.apk")
+          if package.stat().st_size != 12792013 or hashlib.sha256(package.read_bytes()).hexdigest() != os.environ["DIGEST"]:
+              raise SystemExit("Package verification failed")
+          notes = get("contents/releases/v1.5-v17.md?ref=" + source)
+          text = base64.b64decode(notes["content"]).decode()
+          root = "https://github.com/" + repo + "/blob/" + source + "/"
+          pathlib.Path("notes.md").write_text(text.replace("](../", "](" + root), encoding="utf-8")
+          def find():
+              return next((x for x in get("releases?per_page=100") if x["tag_name"] == tag),None)
+          release = find()
+          if release is None:
+              subprocess.run(["gh","release","create",tag,"--target",source,"--title","Def Jam Android 1.5 · Build 138 · V17","--notes-file","notes.md","--draft"],check=True)
+              release = find()
+          if release["target_commitish"] != source:
+              raise SystemExit("Tag belongs to another revision")
+          key = "releases/" + str(release["id"])
+          if release["draft"] and not release["assets"]:
+              subprocess.run(["gh","release","upload",tag,"latest.apk"],check=True)
+          def verify(record):
+              apk = next(a for a in record["assets"] if a["name"] == "latest.apk")
+              payload = api("releases/assets/" + str(apk["id"]), "-H", "Accept: application/octet-stream")
+              if hashlib.sha256(payload).hexdigest() != os.environ["DIGEST"]:
+                  raise SystemExit("Asset mismatch")
+              print(apk["browser_download_url"],len(payload),os.environ["DIGEST"])
+          if release["draft"]:
+              verify(get(key))
+              api(key,"-X","PATCH","-F","draft=false","-f","make_latest=true")
+          result = get("releases/tags/" + tag)
+          if result["draft"] or result["prerelease"]:
+              raise SystemExit("Not published")
+          verify(result)
+          print(result["html_url"])
