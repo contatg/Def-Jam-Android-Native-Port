@@ -1722,6 +1722,13 @@ extern "C" void defjam_android_online_cancel(void){
 }
 /* Unlike the PC archive marker, ticks prove the active movie contains the slot.
  * Read atomics only: no guest/menu mutation from the Android UI thread. */
+extern "C" int dj_touch_aspect16(void);
+extern "C" JNIEXPORT jint JNICALL Java_org_defjamffny_android_XboxMenuControlsView_nativePoster16(JNIEnv *,jclass){
+    int focus=g_focus.load();
+    if(!g_menu_up.load() || g_menu_ticks.load()<3 || now_ms()-g_last_tick_ms.load()>300 ||
+       focus<0 || focus>8 || !automatch_android_main_menu())return -1;
+    return dj_touch_aspect16()*16+focus;
+}
 extern "C" JNIEXPORT jint JNICALL Java_org_defjamffny_android_DefJamActivity_nativeOnlineEntryState137(JNIEnv *,jclass){
     int main=automatch_android_main_menu()&&g_menu_up.load();
     int ticks=g_menu_ticks.load()>0&&now_ms()-g_last_tick_ms.load()<1000;

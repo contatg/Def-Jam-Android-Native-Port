@@ -231,10 +231,17 @@ void d3d8_present_set_render_height151(unsigned height) {
     default:s_render_height151=0;break;}
 }
 void d3d8_present_set_canvas_aspect(unsigned num, unsigned den) { s_canvas_num = num; s_canvas_den = den; }
+#if defined(__ANDROID__)
+static _Atomic int touch_aspect16=13333;
+int dj_touch_aspect16(void){return atomic_load(&touch_aspect16);}
+#endif
 void d3d8_present_set_aspect(int keep, unsigned num, unsigned den)
 {
     s_keep_aspect = keep;
     if (num && den) { s_aspect_num = num; s_aspect_den = den; }
+#if defined(__ANDROID__)
+    atomic_store(&touch_aspect16,keep?(int)((uint64_t)s_aspect_num*10000/s_aspect_den):0);
+#endif
 }
 void d3d8_present_set_vsync(int vsync)             { s_vsync = vsync; }
 void d3d8_present_set_linear_filter(int linear)    { s_linear = linear; }

@@ -445,6 +445,14 @@ public final class VirtualControlsView extends View {
         boolean ps=profiles.style()==FightControlProfiles.PLAYSTATION;
         String label=isDpad(i)?XBOX_ARROWS[i-UP]:keyIdx[i]==BLAZIN_KEY?KEY_LABEL[BLAZIN_KEY]:(keyIdx[i]>=0?ControllerGlyphs127.label(keyIdx[i],ps):UiText.t(NAMES[i]));
         if(!isDpad(i)&&keyIdx[i]>=0)color=ControllerGlyphs127.color(keyIdx[i],ps);
+        if(profiles.style()==FightControlProfiles.XBOX){
+            dst.set(cx[i]-hw[i],cy[i]-hh[i],cx[i]+hw[i],cy[i]+hh[i]);
+            fillPaint.setShader(null);
+            XboxMenuControlsView.face16(c,dst,fillPaint,dp(1),pressed[i]&&!edit,
+                isDpad(i)?0xffe6ae43:color,alpha,!isRect(i),label,
+                Math.min(dp(21)*mult[i],Math.min(hw[i]*.75f,hh[i]*1.1f)));
+            return;
+        }
         float radius=hw[i]*(pressed[i]&&!edit?.94f:1f),height=hh[i]*(pressed[i]&&!edit?.94f:1f);
         dst.set(cx[i]-radius,cy[i]-height,cx[i]+radius,cy[i]+height);
         fillPaint.setShader(null);fillPaint.setStyle(Paint.Style.FILL);fillPaint.setColor(Color.argb(Math.round(alpha*(pressed[i]?240:205)),17,22,29));
