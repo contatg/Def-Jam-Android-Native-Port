@@ -251,9 +251,11 @@ int dj_movie_note(void){
 int dj_movie_only7(void){return !pose_fight15() && movie_active7();}
 int dj_menu13(void){return !defjam_android_combat_active() && !movie_active7();}
 static int pose_requested(void) {
-    return atomic_load(&pose_enabled) && !atomic_load(&pose_blocked)
-        && !netplay_active() && !pc_ui_overlay_open()
-        && (movie_active7() ? !pose_fight15() : pose_fight15());
+    if(!atomic_load(&pose_enabled) || atomic_load(&pose_blocked) || pc_ui_overlay_open())return 0;
+    /* Online interpolation is render-only. The fight tick excludes rollback
+     * re-simulation. Never change the original lockstep frame limiter. */
+    if(netplay_active())return atomic_load(&target13)==120 && live_fight15() && !movie_active7();
+    return movie_active7() ? !pose_fight15() : pose_fight15();
 }
 static int pose_target(void){
     return atomic_load(&target13)==120 && live_fight15() && !movie_active7()?120:60;
@@ -270,6 +272,7 @@ int dj_pose_allowed(void) {
  * remains responsible for original frames and simulation timing. */
 uint64_t dj_clock14(void){return input_now_ns();}
 void dj_wait_midpoint7(void) {
+    if(netplay_active())return; /* Never sleep the network path for a midpoint. */
     uint64_t last=atomic_load(&pose_last_present),now=input_now_ns();
     int hz=pose_target();
     if(!last || now<=last || !hz)return;
@@ -300,8 +303,8 @@ void dj_pose_present(int middle) {
         if(middle)++mids9;else ++originals9;
         if(now-window9>=2000000000ull){
             double sec=(double)(now-window9)*1e-9;
-            fprintf(stderr,"[FPS15] combat=%d seconds=%.3f originals=%u midpoints=%u output_fps=%.2f gaps_gt25ms=%u max_gap_ms=%.2f\n",
-                combat9,sec,originals9,mids9,(originals9+mids9)/sec,gaps9,(double)peak9*1e-6);
+            fprintf(stderr,"[FPS17] combat=%d online=%d seconds=%.3f originals=%u midpoints=%u output_fps=%.2f gaps_gt25ms=%u max_gap_ms=%.2f\n",
+                combat9,netplay_active()!=0,sec,originals9,mids9,(originals9+mids9)/sec,gaps9,(double)peak9*1e-6);
             window9=now;originals9=mids9=gaps9=0;peak9=0;
         }
     }
@@ -322,7 +325,7 @@ JNIEXPORT void JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerDis
 JNIEXPORT jint JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerState25(JNIEnv *env,jclass cls){
     (void)env;(void)cls;int base=defjam_power25_ui();
     int target=pose_requested()?pose_target():0;
-    if(atomic_load(&target13)==120 && !atomic_load(&pose_blocked) && !netplay_active())target=pose_target();
+    if(atomic_load(&target13)==120 && !atomic_load(&pose_blocked))target=pose_target();
     return target?((1<<20)|(1<<21)|2|(target<<8)|(base&1)):base;
 }
 JNIEXPORT jfloatArray JNICALL
