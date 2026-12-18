@@ -42,8 +42,16 @@ std::string value145(int id){
  if(id==SPATIAL){const char *en[]={"Original","Bicubic","Lanczos-2"},*pt[]={"Original","Bicúbico","Lanczos-2"},*es[]={"Original","Bicúbico","Lanczos-2"};return word(en[v],pt[v],es[v]);}
  if(id==STORY_SUBTITLES)return v==1?word("All scenes","Todas as cenas","Todas las escenas"):v==2?word("Original","Original","Original"):word("Automatic","Automático","Automático");
  if(id==SCALE){snprintf(b,sizeof b,v==2160?"2160p / 4K":"%dp",v);return b;}
- if(id==FPS){if(v==-1)return word("Auto 30 / 60","Auto 30 / 60","Auto 30 / 60");if(!v)return word("Original","Original","Original");snprintf(b,sizeof b,"%d FPS",v);return b;}
- if(id==MATRIX_REPLAY)return v?"2x (Auto)":word("Off","Desligado","Desactivado");
+ if(id==FPS){
+  if(draft145.value[MATRIX_REPLAY]){
+   if(v==60)return "120 FPS (60 x2)";
+   if(v==30)return "60 FPS (30 x2)";
+   return v==0?"Original x2":"Auto x2";
+  }
+  if(v<0)return "Auto 30 / 60";
+  if(!v)return "Original";
+  snprintf(b,sizeof b,"%d FPS",v);return b;
+ }
  if(id==ASPECT){const char *a[]={"4:3","Stretch","Automatic widescreen","16:9","","21:9"};if(v==1)return word("Stretch","Esticada","Estirada");if(v==2)return word("Automatic widescreen","Widescreen automático","Panorámico automático");return a[v];}
  if(id==BILINEAR)v=!v;
  if(id==ANISO){if(v==1)return word("Original","Original","Original");snprintf(b,sizeof b,"%dx",v);return b;}
@@ -55,12 +63,11 @@ std::string value145(int id){
 }
 const char *help145(int id){
  using namespace graphics145;
- if(id==MATRIX_REPLAY)return word("Offline: 30 to 60, 60 to 120 (120 Hz). Video: 30 to 60.","Offline: 30 a 60, 60 a 120 (120 Hz). Vídeo: 30 a 60.","Sin conexión: 30 a 60, 60 a 120 (120 Hz). Vídeo: 30 a 60.");
  if(id==SPATIAL)return word("Disable FSR1 first.","Desative o FSR1 primeiro.","Desactiva FSR1 primero.");
  if(id==PRESET)return word("Performance keeps resolution and disables costly image effects. Existing automatic 30/60 pacing is retained.","Desempenho mantém a resolução e desliga efeitos de imagem caros. Mantém o ritmo automático 30/60.","Rendimiento conserva la resolución y desactiva efectos de imagen costosos. Mantiene el ritmo automático 30/60.");
  if(id==SCALE)return word("Higher resolution costs more GPU time. * Restart the game to apply.","Resolução maior exige mais GPU. * Reinicie o jogo para aplicar.","Una resolución mayor exige más GPU. * Reinicia el juego para aplicar.");
  if(id==FSR||id==FXAA||id==SHARPNESS)return word("FSR enlarges a lower-resolution picture and replaces FXAA while active. Optional GPU cost.","FSR amplia a imagem em baixa resolução e substitui o FXAA quando ativo. Usa mais GPU.","FSR amplía la imagen a baja resolución y sustituye a FXAA cuando está activo. Usa más GPU.");
- if(id==FPS)return word("Presentation limit only. Automatic keeps the existing 30/60 policy and game speed.","Limita a apresentação. Automático mantém a política 30/60 e a velocidade do jogo.","Limita la presentación. Automático mantiene la política 30/60 y la velocidad del juego.");
+ if(id==FPS)return word("x2 interpolates offline. 120 FPS needs 60 base FPS and a 120 Hz screen.","x2 interpola offline. 120 FPS exige 60 FPS de base e tela de 120 Hz.","x2 interpola sin conexión. 120 FPS requiere 60 FPS base y pantalla de 120 Hz.");
  if(rows()[id].restart)return word("* Saved for the next launch. Restart the game after applying.","* Salvo para a próxima abertura. Reinicie o jogo após aplicar.","* Guardado para el próximo inicio. Reinicia el juego después de aplicar.");
  return word("Use left / right to change. Apply to save; Back keeps the current settings.","Use esquerda / direita para alterar. Aplique para salvar; Voltar mantém as opções atuais.","Usa izquierda / derecha para cambiar. Aplica para guardar; Atrás mantiene las opciones actuales.");
 }
@@ -83,6 +90,7 @@ bool apply145(){
  dj_pose_enable(draft145.value[MATRIX_REPLAY]);
  defjam_sched_set_limit145(draft145.value[FPS]);
  d3d8_vk_quality145(draft145.value[FSR],draft145.value[FXAA],draft145.value[FILTER],draft145.value[SHARPNESS]);
+ fprintf(stderr,"[DISPLAY12] base=%d interpolation=%d style=%d position=%d\n",draft145.value[FPS],draft145.value[MATRIX_REPLAY],draft145.value[HUD_STYLE],draft145.value[HUD_POSITION]);
  hud145=draft145.value[HUD];position145=draft145.value[HUD_POSITION];hudStyle=draft145.value[HUD_STYLE];
  unsigned changes148=0;for(int i=0;i<COUNT;i++)if(rows()[i].restart&&before[i]!=draft145.value[i])changes148|=1u<<(i>=18?18:i);
  if(changes148){restart148.fetch_or(changes148);fprintf(stderr,"[GRAPHICS148] restart-required options mask=0x%X; saved before prompt\n",changes148);}
@@ -184,7 +192,7 @@ bool draw(ImVec2 display){
  for(int i=0;i<COUNT;i++)if(i!=HUD_STYLE&&i!=MATRIX_REPLAY&&rows()[i].page==page145){
   ids[count++]=i;
   if(i==HUD_POSITION)ids[count++]=HUD_STYLE;
-  if(i==FPS)ids[count++]=MATRIX_REPLAY;
+
  }
  selected145=std::max(0,std::min(count-1,selected145));if(up)selected145=(selected145+count-1)%count;if(down)selected145=(selected145+1)%count;
  if(left||right)draft145.step(ids[selected145],left?-1:1);

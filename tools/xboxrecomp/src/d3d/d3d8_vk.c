@@ -307,6 +307,12 @@ typedef struct {
     VkFence fence;
     VkSemaphore acquired;
     VkDescriptorPool dpool;
+#if defined(__ANDROID__)
+    VkCommandBuffer replay9, replay_up9;
+    VkSemaphore acquire9;
+    VkFence spare9;
+    int split_attempted12;
+#endif
     uint64_t serial;
     int pending;
 } VkFrameSlot;
@@ -929,7 +935,50 @@ static int movie_ready7(void){
     return movie7.ready && movie7.bound && movie7.frame==vk.frame;
 }
 static void movie_write7(int restore);
+/* Allocate only on the first eligible offline combat pair per slot.
+ * No startup allocations or changes to render passes. */
+static int split_ready12(VkFrameSlot *slot){
+    if(slot->replay9)return 1;
+    if(slot->split_attempted12)return 0;
+    slot->split_attempted12=1;
+    if(getenv("RECOMP_POSE_FENCED9"))return 0;
+    VkCommandBufferAllocateInfo ai={VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    VkSemaphoreCreateInfo si={VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkFenceCreateInfo fi={VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkCommandBuffer cbs[2];
+    VkFence fence=VK_NULL_HANDLE;
+    VkSemaphore sem=VK_NULL_HANDLE;
+    ai.commandPool=slot->pool;
+    ai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount=2;
+    if(vkCreateFence(vk.dev,&fi,NULL,&fence)!=VK_SUCCESS)return 0;
+    if(vkCreateSemaphore(vk.dev,&si,NULL,&sem)!=VK_SUCCESS){
+        vkDestroyFence(vk.dev,fence,NULL);return 0;
+    }
+    if(vkAllocateCommandBuffers(vk.dev,&ai,cbs)!=VK_SUCCESS){
+        vkDestroySemaphore(vk.dev,sem,NULL);
+        vkDestroyFence(vk.dev,fence,NULL);return 0;
+    }
+    slot->spare9=fence;slot->acquire9=sem;
+    slot->replay9=cbs[0];slot->replay_up9=cbs[1];
+    return 1;
+}
+static void pose_commands9(void){
+    VkFrameSlot *f=&s_vk_frames[s_vk_frame_slot];
+    vk.cmd=f->replay9;
+    vk.cmd_up=f->replay_up9;
+    vk.acquired=f->acquire9;
+}
+static void pose_order9(void){
+    /* Serialize shared attachment and snapshot reuse on the graphics queue. */
+    VkMemoryBarrier dep={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    dep.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    dep.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(vk.cmd_up,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&dep,0,NULL,0,NULL);
+}
 #include "d3d8_pose_replay.h"
+static unsigned split_count9,fallback_count9;
 #endif
 static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int synchronous)
 {
@@ -949,13 +998,25 @@ static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int 
         si.pWaitDstStageMask = &stage;
     }
     if (signal) { si.signalSemaphoreCount = 1; si.pSignalSemaphores = &signal; }
-    result = vkResetFences(vk.dev, 1, &f->fence);
-    if (result == VK_SUCCESS) result = vkQueueSubmit(vk.queue, 1, &si, f->fence);
+    VkFence submit_fence=f->fence;
+#if defined(__ANDROID__)
+    if(vk.cmd==f->replay9 && f->replay9)submit_fence=f->spare9;
+#endif
+    result = vkResetFences(vk.dev, 1, &submit_fence);
+    if (result == VK_SUCCESS) result = vkQueueSubmit(vk.queue, 1, &si, submit_fence);
     vk.frame_open = 0;
     if (result != VK_SUCCESS) {
         LOG("frame submit failed (%d); not presenting an unsignalled image", (int)result);
         return result;
     }
+#if defined(__ANDROID__)
+    /* The later fence covers both submissions on vk.queue. Rotate only on
+     * success: an aborted replay still leaves the midpoint fence tracked. */
+    if(submit_fence!=f->fence){
+        f->spare9=f->fence;
+        vk.fence=f->fence=submit_fence;
+    }
+#endif
     f->serial = ++g_submits_queued; f->pending = 1;
     if (synchronous) {
         ++g_sync_submits;
@@ -3488,6 +3549,10 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
                     (double)g_submit_ticks * 1000.0 / (double)qf.QuadPart / frames,
                     (double)g_pace_ticks * 1000.0 / (double)qf.QuadPart / frames);
             g_submit_ticks = g_pace_ticks = 0;
+            if(split_count9 || fallback_count9){
+                fprintf(stderr,"[POSE12] async_pairs=%u fenced_pairs=%u\n",split_count9,fallback_count9);
+                split_count9=fallback_count9=0;
+            }
 #endif
             LOG("[VKQUEUE] %u contexts: %llu async, %llu sync submits; %llu busy fences; completed %llu/%llu",
                 s_vk_frame_count, (unsigned long long)g_async_submits, (unsigned long long)g_sync_submits,
@@ -3613,6 +3678,14 @@ acquire_pose:
     }
     int async = !midpoint && s_vk_frame_count > 1 && !s_vk_wide_rings && !shot
              && (!have || s_vk_present_ready);
+#if defined(__ANDROID__)
+    if(midpoint && !movie_ready7()){
+        VkFrameSlot *slot=&s_vk_frames[s_vk_frame_slot];
+        poses.split9=s_vk_frame_count==2 && s_vk_present_ready && !shot &&
+            !s_vk_wide_rings && split_ready12(slot) && pose_split9();
+        if(poses.split9){async=1;++split_count9;}else ++fallback_count9;
+    }
+#endif
     VkSemaphore done = async && have ? vk.present_done[image] : VK_NULL_HANDLE;
     if (frame_submit_present(have ? vk.acquired : VK_NULL_HANDLE, done, !async, !midpoint && vk.swap != VK_NULL_HANDLE) != VK_SUCCESS)
         return D3DERR_INVALIDCALL;

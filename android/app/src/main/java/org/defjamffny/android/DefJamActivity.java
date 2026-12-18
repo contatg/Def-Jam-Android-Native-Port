@@ -404,7 +404,7 @@ public final class DefJamActivity extends SDLActivity {
         {
             fpsView = new FrameHudView(this);
             fpsView.setVisibility(showFps?View.VISIBLE:View.GONE);
-            addContentView(fpsView, fpsLayout(0, false));
+            addContentView(fpsView, fpsLayout(0, 0));
             hudHandler.post(fpsUpdate);
         }
         installQuickBar();
@@ -510,13 +510,13 @@ public final class DefJamActivity extends SDLActivity {
     private static native void nativeOpenPort145();
     private static native int nativeGraphicsState145(int legacyHud,int language);
     private int graphicsHudLayout = -1;
-    private FrameLayout.LayoutParams fpsLayout(int position, boolean classic) {
+    private FrameLayout.LayoutParams fpsLayout(int position, int style) {
         int gravity = Gravity.TOP | (position == 1 ? Gravity.CENTER_HORIZONTAL
                 : position == 2 ? Gravity.LEFT : Gravity.RIGHT);
         FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
-                dp(classic ? 205 : 88), dp(classic ? 54 : 21), gravity);
-        int edge = classic ? 0 : dp(6);
-        layout.setMargins(edge, dp(classic ? 10 : 6), edge, 0);
+                dp(style==2 ? 108 : style==1 ? 100 : 88), dp(style==2 ? 34 : style==1 ? 29 : 21), gravity);
+        int edge = dp(6);
+        layout.setMargins(edge, edge, edge, 0);
         return layout;
     }
     public void openPortMenu145(){
@@ -555,11 +555,11 @@ public final class DefJamActivity extends SDLActivity {
             int layout = state & 0x1e;
             if (layout != graphicsHudLayout) {
                 graphicsHudLayout = layout;
-                boolean classic = (layout & 8) != 0;
-                fpsView.setStyle((layout >> 3) & 3);
-                FrameLayout.LayoutParams lp = fpsLayout((layout >> 1) & 3, classic);
-                if ((layout & 16) != 0) { lp.width=dp(106); lp.height=dp(36); }
-                fpsView.setLayoutParams(lp);
+                int style=(layout >>> 3)&3;
+                fpsView.setStyle(style);
+                fpsView.setLayoutParams(fpsLayout((layout >>> 1)&3,style));
+                fpsView.requestLayout();
+                fpsView.invalidate();
             }
         }catch(UnsatisfiedLinkError ignored){}
     }
