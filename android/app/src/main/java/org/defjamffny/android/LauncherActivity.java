@@ -114,25 +114,40 @@ public final class LauncherActivity extends Activity {
         prefs().edit().putBoolean("async_render", true)
                 .putBoolean("parallel_vertices", false).commit();
         prefs().edit().remove("lsfg27_pending").putBoolean("framegen",false).apply();
-        // onResume handles both a cold start and returning from storage setup.
-        // Do not inflate the launcher before deciding whether setup is needed.
-
+        requestedAccess = state != null && state.getBoolean("requestedAccess");
+        importing = state != null && state.getBoolean("importing");
     }
 
-    @Override
-    protected void onResume() {
+    private boolean requestedAccess, importing, opening;
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("requestedAccess",requestedAccess);
+        out.putBoolean("importing",importing);
+        super.onSaveInstanceState(out);
+    }
+    @Override protected void onResume() {
         super.onResume();
-        CrashReport35.collect(this);
-        forceLandscape();
-        if (isFinishing()) return;
-        if(hasStorage())OnlineArtInstaller.hideLegacy(this,root());
-        if (hasStorage() && new File(root(),"game/default.xbe").isFile()) {
-            getIntent().removeExtra("restart_game148");
-            play();
-            if (isFinishing()) return;
+        if(isFinishing() || opening)return;
+        if(!hasStorage()){
+            if(requestedAccess){finish();return;}
+            requestedAccess=true;
+            try { askForStorage(); }
+            catch(ActivityNotFoundException unavailable){finish();}
+            return;
         }
-        showLauncher();
-        GitHubUpdates.onLauncherResume(this);
+        if(!new File(root(),"game/default.xbe").isFile()){
+            if(importing){finish();return;}
+            importing=true;
+            startActivity(new Intent(this,IsoImportActivity.class));
+            return;
+        }
+        opening=true;
+        CrashReport35.collect(this);
+        OnlineArtInstaller.hideLegacy(this,root());
+        if(getIntent().getBooleanExtra("restart_game148",false)){
+            getIntent().removeExtra("restart_game148");
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                ()->{if(!isFinishing()&&!isDestroyed())play();},1200);
+        } else play();
     }
 
     private void migrateFromBrokenLayout() {
@@ -574,6 +589,7 @@ public final class LauncherActivity extends Activity {
             saveIni();
         } catch (Exception e) {
             Toast.makeText(this, UiText.t("Could not save settings.ini: ") + e.getMessage(), Toast.LENGTH_LONG).show();
+            finish();
             return;
         }
         Bundle launch = new Bundle();

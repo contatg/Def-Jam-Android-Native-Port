@@ -15,11 +15,12 @@ typedef struct {
     uint64_t key;
     uint32_t offset;
     int paired, changed;
+    unsigned match;
     float constants[FG_FLOATS];
 } FgEntry;
 typedef struct {
     FgEntry *previous, *current;
-    unsigned previous_n, current_n, paired, moving;
+    unsigned previous_n, current_n, paired, moving, cursor;
     int failed;
 } FgHistory;
 static inline uint64_t fg_hash(const void *ptr, size_t n, uint64_t hash)
@@ -39,7 +40,7 @@ static inline int fg_history_alloc(FgHistory *h)
     return 1;
 }
 static inline void fg_history_begin(FgHistory *h)
-{ h->current_n=h->paired=h->moving=0; h->failed=0; }
+{ h->cursor=h->current_n=h->paired=h->moving=0; h->failed=0; }
 static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset, const float *values)
 {
     FgEntry *e, *p;
@@ -48,13 +49,21 @@ static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset
     e=&h->current[h->current_n++];
     e->key=key; e->offset=offset; e->paired=e->changed=0;
     memcpy(e->constants,values,sizeof e->constants);
-    if (n>=h->previous_n || (p=&h->previous[n])->key!=key) return;
+    /* Bounded, one-to-one matching in draw order. A missing effect or an
+     * extra prop should not invalidate all subsequent character draws. */
+    unsigned m=h->cursor;
+    while(m<h->previous_n && m-h->cursor<8 && h->previous[m].key!=key)++m;
+    if(m>=h->previous_n || m-h->cursor>=8)return;
+    p=&h->previous[m];e->match=m;h->cursor=m+1;
+    if(!memcmp(e->constants,p->constants,sizeof e->constants)){
+        e->paired=1;++h->paired;return;
+    }
     for(unsigned i=0;i<FG_FLOATS;++i) {
         float a=p->constants[i], b=values[i];
         if(!isfinite(a)||!isfinite(b) || fabsf(b-a)>1.0f+0.25f*fmaxf(fabsf(a),fabsf(b))) return;
     }
     e->paired=1; ++h->paired;
-    e->changed=memcmp(e->constants,p->constants,sizeof e->constants)!=0;
+    e->changed=1;
     h->moving+=e->changed;
 }
 static inline int fg_history_ready(const FgHistory *h)
@@ -64,10 +73,11 @@ static inline void fg_history_write(const FgHistory *h, unsigned char *ubo, size
     for(unsigned n=0;n<h->current_n;++n) {
         const FgEntry *e=&h->current[n];
         float *dst;
+        if(!e->paired || !e->changed)continue;
         if(e->offset>size || sizeof e->constants>size-e->offset) continue;
         dst=(float *)(ubo+e->offset);
-        if(blend && e->paired && e->changed) {
-            const float *p=h->previous[n].constants;
+        if(blend) {
+            const float *p=h->previous[e->match].constants;
             for(unsigned i=0;i<FG_FLOATS;++i)dst[i]=0.5f*p[i]+0.5f*e->constants[i];
         } else memcpy(dst,e->constants,sizeof e->constants);
     }

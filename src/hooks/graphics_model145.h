@@ -27,7 +27,7 @@ inline const Row *rows(){
  {"textures","enabled",boolean,2,0,2,true,{"Texture packs / mods","Pacotes de textura / mods","Paquetes de texturas / mods"}},
  {"graphics","spatial34",spatial,3,0,3,true,{"Spatial upscaler","Ampliação espacial","Ampliación espacial"}},
  {"graphics","matrix_replay",boolean,2,0,0,false,{"Pose interpolation","Interpolação de poses","Interpolación de poses"}},
- {"language","story_subtitles",engines,3,1,0,true,{"Story subtitles","Legendas da História","Subtítulos de Historia"}},
+ {"language","story_subtitles",engines,3,1,1,true,{"Story subtitles","Legendas da História","Subtítulos de Historia"}},
  {"graphics","hud_style",positions,3,0,0,false,{"FPS counter style","Estilo do contador de FPS","Estilo del contador de FPS"}}
  };return r;
 }
@@ -37,7 +37,7 @@ struct Draft {
  void load(int id,int v){value[id]=saved[id]=sanitized(id,v);}
  void preset(int v){
   if(v==0)return;
-  value[SCALE]=v==3?960:v==1?360:480;value[FPS]=-1;value[VSYNC]=v==3?1:0;
+  if(v!=1)value[SCALE]=v==3?960:480;value[FPS]=-1;value[VSYNC]=v==3?1:0;
   value[BILINEAR]=v==1?1:0;value[FXAA]=v==3?1:0;value[FSR]=0;
   value[FILTER]=0;value[ANISO]=v==3?4:1;value[GAMMA]=v==1?0:1;
   value[VIGNETTE]=v==1?0:1;value[TEXTURES]=0;value[PRELOAD]=1;value[BARRIERS]=1;

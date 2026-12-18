@@ -7,7 +7,7 @@ typedef struct{unsigned aspectMask;} VkClearAttachment;
 typedef struct{unsigned value;} VkClearRect,VkRect2D;
 typedef struct{int type,flags;} VkCommandBufferBeginInfo;
 enum {VK_IMAGE_ASPECT_COLOR_BIT=1,VK_IMAGE_ASPECT_DEPTH_BIT=2,VK_IMAGE_ASPECT_STENCIL_BIT=4,
-      D3DRS_STENCILENABLE,D3DRS_STENCILREF,D3DRS_STENCILMASK,D3DRS_STENCILWRITEMASK,
+      D3DRS_ZENABLE,D3DRS_STENCILENABLE,D3DRS_STENCILREF,D3DRS_STENCILMASK,D3DRS_STENCILWRITEMASK,
       VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
 #define VK_SUCCESS 0
 static int draws,clears,allowed=1,clock_ms=100;
@@ -62,5 +62,13 @@ int main(void){
  record(1.2f,1);allowed=0;assert(!pose_prepare());
  allowed=1;record(1.2f,1);clock_ms+=100;assert(!pose_prepare());
  poses.interrupted=1;record(1.2f,1);assert(!pose_prepare());
- pose_reset();return 0;
+ pose_reset();
+ FgHistory h={0};assert(fg_history_alloc(&h));
+ for(unsigned i=0;i<5;i++){c[0]=(float)i;fg_history_record(&h,i,16+i*3072,c);}
+ fg_history_finish(&h,1);
+ for(unsigned i=1;i<5;i++){c[0]=(float)i+0.5f;fg_history_record(&h,i,16+(i-1)*3072,c);}
+ assert(fg_history_ready(&h)&&h.paired==4);
+ fg_history_write(&h,memory,sizeof memory,1);assert(value()==1.25f);
+ fg_history_write(&h,memory,sizeof memory,0);assert(value()==1.5f);
+ fg_history_free(&h);return 0;
 }

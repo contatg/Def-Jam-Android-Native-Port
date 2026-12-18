@@ -8,7 +8,7 @@ int main(){
  assert(sanitized(HUD_STYLE,3)==0);
  assert(rows()[MATRIX_REPLAY].page==rows()[FPS].page);
  assert(sanitized(SCALE,320)==320 && sanitized(SCALE,360)==360);
- d.preset(1);assert(d.value[SCALE]==360);
+ for(int h:{360,480,720,1080}){d.value[SCALE]=h;d.preset(1);assert(d.value[SCALE]==h);}
  for(int i=0;i<3;i++)for(int p=0;p<3;p++)for(int h=0;h<2;h++){
  int state=h|(p<<1)|(i<<3)|256|512|(17<<12);
  int layout=state&0x1e;

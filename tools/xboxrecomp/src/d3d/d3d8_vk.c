@@ -750,8 +750,11 @@ static int frame_wait_slot(unsigned slot)
         LARGE_INTEGER a, b;
         VkResult result;
         QueryPerformanceCounter(&a);
-        if (vkGetFenceStatus(vk.dev, f->fence) == VK_NOT_READY) ++g_busy_fences;
-        result = vkWaitForFences(vk.dev, 1, &f->fence, VK_TRUE, UINT64_MAX);
+        result=vkGetFenceStatus(vk.dev,f->fence);
+        if(result==VK_NOT_READY){
+            ++g_busy_fences;
+            result=vkWaitForFences(vk.dev,1,&f->fence,VK_TRUE,UINT64_MAX);
+        }
         QueryPerformanceCounter(&b);
         g_fence_wait_ticks += (uint64_t)(b.QuadPart - a.QuadPart);
         if (result != VK_SUCCESS) {
@@ -3318,6 +3321,16 @@ static void present_clear_and_blit(uint32_t image, VkImage from, const VkImageBl
     VkClearColorValue black = {{0}};
     VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     VkImageMemoryBarrier barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    /* A full destination overwrite requires neither a black clear nor a
+     * clear-to-blit dependency. Retain both when letterboxing. */
+    if(blit->dstOffsets[0].x==0 && blit->dstOffsets[0].y==0 &&
+       blit->dstOffsets[1].x==(int32_t)vk.swap_ext.width &&
+       blit->dstOffsets[1].y==(int32_t)vk.swap_ext.height){
+        vkCmdBlitImage(vk.cmd,from,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            vk.swap_img[image],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,blit,
+            s_linear?VK_FILTER_LINEAR:VK_FILTER_NEAREST);
+        return;
+    }
     black.float32[3] = 1.0f;
     vkCmdClearColorImage(vk.cmd, vk.swap_img[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         &black, 1, &range);

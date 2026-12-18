@@ -51,7 +51,8 @@ static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
                          unsigned count,uint32_t shader,unsigned vertices,const float *constants) {
     PoseDraw *d=pose_slot();
     if(!d)return;
-    unsigned required=VK_IMAGE_ASPECT_COLOR_BIT|VK_IMAGE_ASPECT_DEPTH_BIT;
+    unsigned required=VK_IMAGE_ASPECT_COLOR_BIT;
+    if(vk.rs[D3DRS_ZENABLE])required|=VK_IMAGE_ASPECT_DEPTH_BIT;
     if((poses.cleared&required)!=required || !vk.emitted_scissor_valid ||
        (vk.rs[D3DRS_STENCILENABLE] && !(poses.cleared&VK_IMAGE_ASPECT_STENCIL_BIT))) {
         poses.enabled=0;return;
@@ -67,7 +68,7 @@ static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
     if(!constants)return; /* fixed-function UI stays at its original transform */
     FgHistory *h=&poses.history;
     if(h->current_n && h->current[h->current_n-1].offset==d->offsets[1])return;
-    uint32_t key[]={kind,count,shader,vertices,poses.n};
+    uint32_t key[]={kind,count,shader,vertices};
     uint64_t id=fg_hash(key,sizeof key,14695981039346656037ull);
     id=fg_hash(&d->pipeline,sizeof d->pipeline,id);
     fg_history_record(h,id,d->offsets[1],constants);
@@ -94,20 +95,24 @@ static int pose_replay(void) {
        vkBeginCommandBuffer(vk.cmd_up,&info)!=VK_SUCCESS)return 0;
     vk.frame_open=1;
     pass_begin();
+    const PoseDraw *last=NULL;
+    int indexBound=0;
     for(unsigned i=0;i<poses.n;i++) {
         const PoseDraw *d=&poses.draws[i];
         if(!d->kind) {vkCmdClearAttachments(vk.cmd,d->count,d->clear,1,&d->rect);continue;}
-        vkCmdBindPipeline(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,d->pipeline);
-        vkCmdBindDescriptorSets(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,vk.pl,0,1,&d->descriptors,3,d->offsets);
-        vkCmdSetScissor(vk.cmd,0,1,&d->scissor);
-        vkCmdSetBlendConstants(vk.cmd,d->blend);
-        vkCmdSetStencilReference(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[0]);
-        vkCmdSetStencilCompareMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[1]);
-        vkCmdSetStencilWriteMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[2]);
+        if(!last || last->pipeline!=d->pipeline)vkCmdBindPipeline(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,d->pipeline);
+        if(!last || last->descriptors!=d->descriptors || memcmp(last->offsets,d->offsets,sizeof d->offsets))
+            vkCmdBindDescriptorSets(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,vk.pl,0,1,&d->descriptors,3,d->offsets);
+        if(!last || memcmp(&last->scissor,&d->scissor,sizeof d->scissor))vkCmdSetScissor(vk.cmd,0,1,&d->scissor);
+        if(!last || memcmp(last->blend,d->blend,sizeof d->blend))vkCmdSetBlendConstants(vk.cmd,d->blend);
+        if(!last || last->stencil[0]!=d->stencil[0])vkCmdSetStencilReference(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[0]);
+        if(!last || last->stencil[1]!=d->stencil[1])vkCmdSetStencilCompareMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[1]);
+        if(!last || last->stencil[2]!=d->stencil[2])vkCmdSetStencilWriteMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[2]);
         vkCmdBindVertexBuffers(vk.cmd,0,1,&vk.vtx.buf,&d->vertex);
+        last=d;
         if(d->kind==1) {
-            vkCmdBindIndexBuffer(vk.cmd,vk.idx.buf,d->index,VK_INDEX_TYPE_UINT16);
-            vkCmdDrawIndexed(vk.cmd,d->count,1,0,0,0);
+            if(!indexBound){vkCmdBindIndexBuffer(vk.cmd,vk.idx.buf,0,VK_INDEX_TYPE_UINT16);indexBound=1;}
+            vkCmdDrawIndexed(vk.cmd,d->count,1,(uint32_t)(d->index/2),0,0);
         } else if(d->kind==2)vkCmdDraw(vk.cmd,4,d->count,0,0);
         else vkCmdDraw(vk.cmd,d->count,1,0,0);
     }
