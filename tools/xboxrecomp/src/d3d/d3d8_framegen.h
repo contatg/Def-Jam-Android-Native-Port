@@ -55,34 +55,6 @@ static inline void fg_index_previous(FgHistory *h)
         h->next[i-1]=h->head[slot];h->head[slot]=(uint16_t)i;
     }
 }
-/* Validate four lanes together on ARM64. Use bit tests for non-finite
- * inputs so fast-math cannot silently accept a NaN transform. */
-static inline int fg_safe16(const float *a,const float *b)
-{
-#if defined(__GNUC__) || defined(__clang__)
-    typedef float F4 __attribute__((vector_size(16)));
-    typedef uint32_t U4 __attribute__((vector_size(16)));
-    U4 bad={0,0,0,0};
-    for(unsigned i=0;i<16;i+=4){
-        U4 ua,ub,ud;
-        F4 va,vb,delta,maximum;
-        memcpy(&ua,a+i,16);memcpy(&ub,b+i,16);
-        memcpy(&va,&ua,16);memcpy(&vb,&ub,16);
-        ua &= 0x7fffffffu;ub &= 0x7fffffffu;
-        U4 choose=(U4)(ua>ub);
-        U4 largest=(choose&ua)|(~choose&ub);
-        bad |= (U4)(largest>=0x7f800000u);
-        memcpy(&maximum,&largest,16);
-        delta=vb-va;memcpy(&ud,&delta,16);ud &= 0x7fffffffu;memcpy(&delta,&ud,16);
-        bad |= (U4)(delta>1.0f+0.25f*maximum);
-    }
-    return !(bad[0]|bad[1]|bad[2]|bad[3]);
-#else
-    for(unsigned i=0;i<16;i++)
-        if(!isfinite(a[i])||!isfinite(b[i])||fabsf(b[i]-a[i])>1.0f+0.25f*fmaxf(fabsf(a[i]),fabsf(b[i])))return 0;
-    return 1;
-#endif
-}
 static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset, const float *values)
 {
     FgEntry *e, *p;
@@ -101,19 +73,23 @@ static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset
     unsigned m=*link-1;
     *link=h->next[m];
     ++h->found;p=&h->previous[m];e->match=m;
-    /* Skip unchanged runs once instead of scanning the whole palette twice. */
+    if(!memcmp(e->constants,p->constants,sizeof e->constants)){
+        e->paired=1;++h->paired;return;
+    }
     /* One bit per 64-byte block. Only changed registers need validation,
      * midpoint writes and restoration. Never read back mapped GPU memory. */
     e->changed_blocks=0;
     for(unsigned block=0;block<FG_FLOATS/16;++block){
         unsigned at=block*16;
-        if(!(block&3u) && !memcmp(p->constants+at,values+at,64*sizeof(float))){block+=3;continue;}
         if(!memcmp(p->constants+at,values+at,16*sizeof(float)))continue;
-        if(!fg_safe16(p->constants+at,values+at))return;
+        for(unsigned i=at;i<at+16;++i){
+            float a=p->constants[i], b=values[i];
+            if(!isfinite(a)||!isfinite(b) || fabsf(b-a)>1.0f+0.25f*fmaxf(fabsf(a),fabsf(b))) return;
+        }
         e->changed_blocks|=UINT64_C(1)<<block;
     }
     e->paired=1; ++h->paired;
-    e->changed=e->changed_blocks!=0;
+    e->changed=1;
     h->moving+=e->changed;
 }
 static inline int fg_history_ready(const FgHistory *h)

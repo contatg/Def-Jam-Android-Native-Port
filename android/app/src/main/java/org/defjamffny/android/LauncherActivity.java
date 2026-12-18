@@ -102,24 +102,41 @@ public final class LauncherActivity extends Activity {
     protected void onCreate(Bundle state) {
         forceLandscape();
         super.onCreate(state);
-        GameWindow8.apply(this);
+        CrashReport35.install(this);
         UiText.setLanguage(prefs().getString("ui_language", "en"));
         migrateFromBrokenLayout();
         if(!prefs().getBoolean("fg34_settings_migrated",false))prefs().edit().remove("lsfg27_pending").remove("lsfg27_clear_effects").putBoolean("fg34_settings_migrated",true).apply();
         if (!prefs().getBoolean("v13_recovery", false)) {
             prefs().edit().putBoolean("framegen", false).putBoolean("parallel_vertices", false)
-                    .putBoolean("v13_recovery", true).apply();
+                    .putBoolean("v13_recovery", true).commit();
         }
         // Fixed mobile rendering policy. Replace old saved choices on every
         // launcher start; neither setting is exposed as an editable control.
         prefs().edit().putBoolean("async_render", true)
-                .putBoolean("parallel_vertices", false).apply();
+                .putBoolean("parallel_vertices", false).commit();
         prefs().edit().remove("lsfg27_pending").putBoolean("framegen",false).apply();
         requestedAccess = state != null && state.getBoolean("requestedAccess");
         importing = state != null && state.getBoolean("importing");
     }
 
     private boolean requestedAccess, importing, opening;
+    private AlertDialog startupProblem;
+    private void showStartError(boolean storage, boolean unavailable){
+        if(isFinishing() || isDestroyed() || (startupProblem!=null && startupProblem.isShowing()))return;
+        String message=storage
+            ? (unavailable ? "Abra as configurações do Android e permita o acesso aos arquivos do jogo."
+                           : "Para abrir o jogo, permita o acesso aos arquivos no Android.")
+            : "O arquivo game/default.xbe não foi encontrado em "+root()+". Confira a pasta ou importe o jogo novamente.";
+        startupProblem=new AlertDialog.Builder(this)
+            .setTitle("Def Jam").setMessage(message)
+            .setNegativeButton("Sair",(d,w)->finish())
+            .setPositiveButton("Tentar novamente",(d,w)->{
+                requestedAccess=false;
+                importing=false;
+                getWindow().getDecorView().post(this::startWhenReady);
+            })
+            .setOnCancelListener(d->finish()).show();
+    }
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("requestedAccess",requestedAccess);
         out.putBoolean("importing",importing);
@@ -127,24 +144,27 @@ public final class LauncherActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
-        GameWindow8.apply(this);
-        if(isFinishing() || opening)return;
+        startWhenReady();
+    }
+    private void startWhenReady(){
+        if(isFinishing() || isDestroyed() || opening)return;
+        if(startupProblem!=null && startupProblem.isShowing())return;
         if(!hasStorage()){
-            if(requestedAccess){finish();return;}
+            if(requestedAccess){showStartError(true,false);return;}
             requestedAccess=true;
             try { askForStorage(); }
-            catch(ActivityNotFoundException unavailable){finish();}
+            catch(ActivityNotFoundException | SecurityException unavailable){showStartError(true,true);}
             return;
         }
         if(!new File(root(),"game/default.xbe").isFile()){
-            if(importing){finish();return;}
+            if(importing){showStartError(false,false);return;}
             importing=true;
             startActivity(new Intent(this,IsoImportActivity.class));
             return;
         }
         opening=true;
         CrashReport35.collect(this);
-        // OnlineArtInstaller.ensure handles legacy media once in the game process.
+        OnlineArtInstaller.hideLegacy(this,root());
         if(getIntent().getBooleanExtra("restart_game148",false)){
             getIntent().removeExtra("restart_game148");
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(

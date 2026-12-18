@@ -264,35 +264,13 @@ void dj_wait_midpoint7(void) {
     struct timespec t={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
     clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,NULL);
 }
-JNIEXPORT jboolean JNICALL Java_org_defjamffny_android_DefJamActivity_nativePresented8(JNIEnv *env,jclass cls){
-    (void)env;(void)cls;
-    return atomic_load(&pose_last_present)!=0 ? JNI_TRUE : JNI_FALSE;
-}
 void dj_pose_present(int middle) {
     static uint64_t start;
     static unsigned frames,extra;
     struct timespec ts;
     if(clock_gettime(CLOCK_MONOTONIC,&ts))return;
     uint64_t now=(uint64_t)ts.tv_sec*1000000000ull+ts.tv_nsec;
-    uint64_t prior=atomic_exchange(&pose_last_present,now);
-    static uint64_t window9,peak9;
-    static unsigned originals9,mids9,gaps9;
-    static int combat9;
-    int fight9=defjam_android_combat_active()!=0;
-    if(!prior || now<=prior || now-prior>1000000000ull || combat9!=fight9 || !window9){
-        window9=now;combat9=fight9;originals9=mids9=gaps9=0;peak9=0;
-    }else{
-        uint64_t gap=now-prior;
-        if(gap>peak9)peak9=gap;
-        gaps9+=gap>25000000ull;
-        if(middle)++mids9;else ++originals9;
-        if(now-window9>=2000000000ull){
-            double sec=(double)(now-window9)*1e-9;
-            fprintf(stderr,"[FPS9] combat=%d seconds=%.3f originals=%u midpoints=%u output_fps=%.2f gaps_gt25ms=%u max_gap_ms=%.2f\n",
-                combat9,sec,originals9,mids9,(originals9+mids9)/sec,gaps9,(double)peak9*1e-6);
-            window9=now;originals9=mids9=gaps9=0;peak9=0;
-        }
-    }
+    atomic_store(&pose_last_present,now);
     if(!start || now-start>1000000000ull){
         start=now;frames=extra=0;atomic_store(&pose_output,0);atomic_store(&pose_source,0);return;
     }

@@ -137,8 +137,6 @@ static RecompSetting g_display_settings[] = {
     { "display", "widescreen_fov_cap", RECOMP_SETTING_INT, 150, 90, 170, NULL, NULL, RECOMP_SETTING_RESTART,
       "Widest horizontal field of view widescreen may use, in degrees (only very wide screens reach it)." },
 #if defined(__ANDROID__)
-    { "display", "profile540_v8", RECOMP_SETTING_INT, 0, 0, 1, NULL, NULL,
-      RECOMP_SETTING_RESTART, "One-time Android 540p setup completed. Later resolution choices are preserved." },
     { "display", "render_height151", RECOMP_SETTING_INT, 0, 0, 2160, NULL, NULL,
       RECOMP_SETTING_RESTART, "Internal vertical resolution:320,360,480,540,720,960,1080,1440,1920,2160. 0 keeps legacy render_scale. Width follows aspect. Restart required." },
 #endif
@@ -594,15 +592,6 @@ int pc_settings_init(void)
         fprintf(stderr, "[SETTINGS] could not read %s; using defaults\n", g_path);
     else {
         fprintf(stderr, "[SETTINGS] %s (%d value(s) read)\n", g_path, read);
-#if defined(__ANDROID__)
-        if (!pc_display("profile540_v8", 0)) {
-            int height = pc_display("render_height151", 0);
-            if (height == 480 || (!height && pc_display("render_scale", 1) == 1))
-                recomp_settings_set("display", "render_height151", 540);
-            recomp_settings_set("display", "profile540_v8", 1);
-            read = 0;
-        }
-#endif
         /* Write it out on first run, and after an upgrade adds a setting, so
          * there is always a complete, commented file to edit. */
         if (read < (int)g_setting_count && recomp_settings_save(g_path))
@@ -683,9 +672,7 @@ int pc_settings_init(void)
     d3d8_present_set_render_scale((unsigned)pc_display("render_scale", 2));
 #if defined(__ANDROID__)
     extern void d3d8_present_set_render_height151(unsigned height);
-    /* Restart-only changes have a stored value before the device is created. */
-    const RecompSetting *height8 = recomp_settings_find("display", "render_height151");
-    d3d8_present_set_render_height151(height8 ? (unsigned)height8->stored : 0);
+    d3d8_present_set_render_height151((unsigned)pc_display("render_height151",0));
 #endif
     pc_settings_apply_display();
     recomp_settings_on_change(setting_changed, NULL);
