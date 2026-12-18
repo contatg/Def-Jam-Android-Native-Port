@@ -259,6 +259,7 @@ int dj_pose_allowed(void) {
 }
 /* Only spend slack before an early midpoint. The existing source limiter
  * remains responsible for original frames and simulation timing. */
+uint64_t dj_clock14(void){return input_now_ns();}
 void dj_wait_midpoint7(void) {
     uint64_t last=atomic_load(&pose_last_present),now=input_now_ns();
     int hz=pose_target();
@@ -289,7 +290,7 @@ void dj_pose_present(int middle) {
         if(middle)++mids9;else ++originals9;
         if(now-window9>=2000000000ull){
             double sec=(double)(now-window9)*1e-9;
-            fprintf(stderr,"[FPS13] combat=%d seconds=%.3f originals=%u midpoints=%u output_fps=%.2f gaps_gt25ms=%u max_gap_ms=%.2f\n",
+            fprintf(stderr,"[FPS14] combat=%d seconds=%.3f originals=%u midpoints=%u output_fps=%.2f gaps_gt25ms=%u max_gap_ms=%.2f\n",
                 combat9,sec,originals9,mids9,(originals9+mids9)/sec,gaps9,(double)peak9*1e-6);
             window9=now;originals9=mids9=gaps9=0;peak9=0;
         }

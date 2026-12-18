@@ -1,6 +1,21 @@
 /* Android render thread only. Capture draw state, never guest RAM or input.
  * Replay is only valid in the same frame slot, before pool/resource recycling. */
 #include "d3d8_framegen.h"
+/* Track the midpoint-to-midpoint period, not the short gap inside a pair.
+ * A skipped pair or pause must not stretch the next frame. */
+typedef struct { uint64_t last, period; } PairClock14;
+static inline uint64_t pair_delay14(PairClock14 *p,uint64_t now){
+    uint64_t dt=now>p->last?now-p->last:0;
+    if(!p->last || dt<14000000 || dt>45000000)p->period=0;
+    else {
+        p->period=p->period?(3*p->period+dt)/4:dt;
+        if(dt<p->period)p->period=dt;
+    }
+    p->last=now;
+    uint64_t delay=p->period/2;
+    if(delay<8333333)return 8333333;
+    return delay>16666666?16666666:delay;
+}
 extern int dj_pose_allowed(void);
 extern int dj_movie_only7(void);
 extern int dj_menu13(void);
@@ -46,12 +61,18 @@ static void sprite_capture13(const uint8_t *src,unsigned count,uint64_t texture,
     memcpy(cur->data,src,count*28);
     if(i>=sprites13.prior || texture!=prev->texture || cur->pipeline!=prev->pipeline || count!=prev->count)return;
     int changed=0;
+    float motion14[2]={0};
     for(unsigned k=0;k<count;k++){
         const uint8_t *a=prev->data[k], *b=cur->data[k];
         if(memcmp(a+8,b+8,8) || memcmp(a+20,b+20,8))return;
         float p[2],q[2];memcpy(p,a,8);memcpy(q,b,8);
         for(unsigned j=0;j<2;j++){
             if(!isfinite(p[j]) || !isfinite(q[j]) || fabsf(p[j]-q[j])>48.f)return;
+            /* Reject a mismatched glyph or a re-used draw slot that would
+             * shear the quad on alternating frames. */
+            float delta=q[j]-p[j];
+            if(!k)motion14[j]=delta;
+            else if(fabsf(delta-motion14[j])>0.5f)return;
             changed|=p[j]!=q[j];
         }
         changed|=memcmp(a+16,b+16,4)!=0;
@@ -125,9 +146,14 @@ static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
     if(!constants)return; /* fixed-function UI stays at its original transform */
     FgHistory *h=&poses.history;
     if(h->current_n && h->current[h->current_n-1].offset==d->offsets[1])return;
-    uint32_t key[]={kind,count,shader,vertices};
-    uint64_t id=fg_hash(key,sizeof key,14695981039346656037ull);
-    id=fg_hash(&d->pipeline,sizeof d->pipeline,id);
+    /* Mix all four fields and the pipeline in full words. */
+    uint64_t id=((uint64_t)shader<<32)|vertices;
+    id=(id^(id>>30))*UINT64_C(0xbf58476d1ce4e5b9);
+    id^=((uint64_t)kind<<32)|count;
+    id=(id^(id>>27))*UINT64_C(0x94d049bb133111eb);
+    id^=(uint64_t)d->pipeline;
+    id=(id^(id>>31))*UINT64_C(0x9e3779b97f4a7c15);
+    id^=id>>29;
     fg_history_record(h,id,d->offsets[1],constants);
 }
 #include <stdatomic.h>
@@ -246,7 +272,7 @@ static int pose_replay(void) {
         if(!last || last->stencil[0]!=d->stencil[0])vkCmdSetStencilReference(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[0]);
         if(!last || last->stencil[1]!=d->stencil[1])vkCmdSetStencilCompareMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[1]);
         if(!last || last->stencil[2]!=d->stencil[2])vkCmdSetStencilWriteMask(vk.cmd,VK_STENCIL_FACE_FRONT_AND_BACK,d->stencil[2]);
-        vkCmdBindVertexBuffers(vk.cmd,0,1,&vk.vtx.buf,&d->vertex);
+        if(!last || d->vertex!=last->vertex)vkCmdBindVertexBuffers(vk.cmd,0,1,&vk.vtx.buf,&d->vertex);
         last=d;
         if(d->kind==1) {
             if(!indexBound){vkCmdBindIndexBuffer(vk.cmd,vk.idx.buf,0,VK_INDEX_TYPE_UINT16);indexBound=1;}

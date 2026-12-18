@@ -134,11 +134,16 @@ static inline void fg_history_write(const FgHistory *h, unsigned char *ubo, size
         if(e->offset>size || sizeof e->constants>size-e->offset) continue;
         dst=(float *)(ubo+e->offset);
         const float *p=h->previous[e->match].constants;
-        for(uint64_t bits=e->changed_blocks;bits;bits&=bits-1){
-            unsigned at=(unsigned)__builtin_ctzll(bits)*16;
+        /* Adjacent changed matrices share one vectorizable loop. At most
+         * 48 bits are live, so the complement always has a set bit. */
+        for(uint64_t bits=e->changed_blocks;bits;){
+            unsigned first=(unsigned)__builtin_ctzll(bits);
+            unsigned run=(unsigned)__builtin_ctzll(~(bits>>first));
+            unsigned at=first*16, end=at+run*16;
+            bits&=UINT64_MAX<<(first+run);
             if(blend){
-                for(unsigned i=at;i<at+16;++i)dst[i]=0.5f*p[i]+0.5f*e->constants[i];
-            }else memcpy(dst+at,e->constants+at,16*sizeof(float));
+                for(unsigned i=at;i<end;++i)dst[i]=0.5f*p[i]+0.5f*e->constants[i];
+            }else memcpy(dst+at,e->constants+at,(end-at)*sizeof(float));
         }
     }
 }

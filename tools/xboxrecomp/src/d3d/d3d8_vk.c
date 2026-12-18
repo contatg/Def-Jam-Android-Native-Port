@@ -980,6 +980,12 @@ static void pose_order9(void){
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&dep,0,NULL,0,NULL);
 }
 #include "d3d8_pose_replay.h"
+#ifdef VK_GOOGLE_display_timing
+extern uint64_t dj_clock14(void);
+static int timing14;
+static uint32_t present_id14;
+static PairClock14 pair14;
+#endif
 static unsigned split_count9,fallback_count9;
 #endif
 static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int synchronous)
@@ -3616,6 +3622,9 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
     int midpoint=0,overlayActive=0;
 #if defined(__ANDROID__)
     int replayed=0;
+#ifdef VK_GOOGLE_display_timing
+    uint64_t original_due14=0;
+#endif
 acquire_pose:
 #endif
     if (vk.swap) {
@@ -3712,6 +3721,28 @@ acquire_pose:
         if(midpoint){
             extern void dj_wait_midpoint7(void);
             dj_wait_midpoint7();
+        }
+#endif
+#if defined(__ANDROID__) && defined(VK_GOOGLE_display_timing)
+        /* MAILBOX may replace the midpoint if the original follows immediately.
+         * Schedule the second image without sleeping the render thread. */
+        VkPresentTimeGOOGLE target14={0};
+        VkPresentTimesInfoGOOGLE times14={VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
+        if(timing14){
+            uint64_t now14=dj_clock14();
+            if(midpoint && !replayed && poses.split9 && defjam_android_combat_active() && now14){
+                original_due14=now14+pair_delay14(&pair14,now14);
+            }else if(!replayed)pair14=(PairClock14){0};
+            if(replayed && !midpoint && now14 && now14<original_due14 && dj_pose_allowed()){
+                target14.presentID=++present_id14;
+                target14.desiredPresentTime=original_due14;
+                times14.swapchainCount=1;
+                times14.pTimes=&target14;
+                pi.pNext=&times14;
+                if(!(target14.presentID%120))
+                    LOG("[PACE14] scheduled_pairs=%u lead_us=%u",target14.presentID,
+                        (unsigned)((original_due14-now14)/1000));
+            }
         }
 #endif
         QueryPerformanceCounter(&qa);
@@ -4441,6 +4472,11 @@ static int device_make(void)
         dev_ext[n_dev++]="VK_KHR_maintenance1";
         LOG("[VKCOMPAT133] maintenance1 enabled for Vulkan1.0 negative viewport");
     }
+#if defined(__ANDROID__) && defined(VK_GOOGLE_display_timing)
+    pair14=(PairClock14){0};
+    timing14=vk.surface && has_ext(dext,n_dext,VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    if(timing14)dev_ext[n_dev++]=VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
+#endif
     qci.queueFamilyIndex = vk.qfam;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
@@ -4453,6 +4489,14 @@ static int device_make(void)
     dci.pEnabledFeatures=&enabled144;
     s_anisotropy_max144=supported144.samplerAnisotropy?props.limits.maxSamplerAnisotropy:1.0f;
     VkResult device_result27=vkCreateDevice(vk.phys, &dci, NULL, &vk.dev);
+#if defined(__ANDROID__) && defined(VK_GOOGLE_display_timing)
+    if(timing14 && device_result27!=VK_SUCCESS){
+        timing14=0;
+        dci.enabledExtensionCount=--n_dev;
+        device_result27=vkCreateDevice(vk.phys,&dci,NULL,&vk.dev);
+    }
+    LOG("[PACE14] display_timing=%d",timing14);
+#endif
     if (device_result27 != VK_SUCCESS) {
 #if defined(__ANDROID__)
         if (s_android_loader == ANDROID_LOADER_CUSTOM) {

@@ -67,6 +67,14 @@ static void record(float x,int shader){
 }
 static float value(void){float x;memcpy(&x,memory+16,4);return x;}
 int main(void){
+ PairClock14 pc={0};
+ assert(pair_delay14(&pc,100000000)==8333333);
+ assert(pair_delay14(&pc,130000000)==15000000);
+ assert(pair_delay14(&pc,162000000)==15250000);
+ assert(pair_delay14(&pc,178000000)==8333333);
+ assert(pair_delay14(&pc,268000000)==8333333);
+ assert(pair_delay14(&pc,308000000)==16666666);
+ assert(pair_delay14(&pc,308000000)==8333333);
  float previous[16]={0},current[16]={0};
  for(unsigned lane=0;lane<16;lane++){
    current[lane]=1.25f;assert(fg_safe16(previous,current));
@@ -118,7 +126,20 @@ int main(void){
  }
  pose_reset();
  FgHistory h={0};assert(fg_history_alloc(&h));
- { unsigned before[]={1,1,2,1}, after[]={1,2,1,1,1};
+ { float wide[FG_FLOATS]={0};
+   fg_history_record(&h,1,16,wide);
+   fg_history_finish(&h,1);
+   for(unsigned i=0;i<FG_FLOATS;i++)if(i<48 || i>=736)wide[i]=1;
+   fg_history_record(&h,1,16,wide);
+   memcpy(memory+16,wide,sizeof wide);
+   fg_history_write(&h,memory,sizeof memory,1);
+   for(unsigned i=0;i<FG_FLOATS;i++){
+     float z;memcpy(&z,memory+16+i*4,4);assert(z==wide[i]*.5f);
+   }
+   fg_history_write(&h,memory,sizeof memory,0);
+   assert(!memcmp(memory+16,wide,sizeof wide));
+   fg_history_finish(&h,0);
+   unsigned before[]={1,1,2,1}, after[]={1,2,1,1,1};
    for(unsigned i=0;i<4;i++)fg_history_record(&h,before[i],16,c);
    fg_history_finish(&h,1);
    fg_history_record(&h,after[0],16,c);
@@ -208,9 +229,10 @@ int main(void){
  ready=1;record(1,1);assert(pose_prepare(0)&&writes==1);assert(!pose_split9());assert(pose_replay()&&writes==3);
  pose_reset();movie=ready=0;menu13=1;vk.vtx.map=memory;
  unsigned char quad[4*28]={0};
- for(int n=0;n<3;n++){
+ for(int n=0;n<4;n++){
    clock_ms+=16;pose_begin();
-   float x=n==0?20.f:n==1?30.f:150.f;memcpy(quad,&x,4);
+   float x=n==0?20.f:n==1?30.f:150.f;for(unsigned k=0;k<4;k++)memcpy(quad+k*28,&x,4);
+   if(n==3){x+=5;memcpy(quad,&x,4);} /* sheared quad */
    memcpy(memory,quad,sizeof quad);pose_capture(3,0,0,4,0,0,NULL);
    sprite_capture13(quad,4,9,0);
    if(n==1){
