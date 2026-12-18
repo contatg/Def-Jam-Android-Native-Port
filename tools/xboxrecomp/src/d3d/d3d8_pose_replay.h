@@ -19,7 +19,7 @@ static struct {
     PoseDraw draws[2048];
     unsigned n, cleared, preserve;
     int reject;
-    int enabled, interrupted;
+    int enabled, interrupted, split9;
     ULONGLONG previous_ms;
 } poses;
 
@@ -29,6 +29,7 @@ static void pose_reset(void) {
     poses.previous_ms=0;
 }
 static void pose_begin(void) {
+    poses.split9=0;
     poses.n=poses.cleared=poses.preserve=0;poses.reject=0;
     poses.enabled=!poses.interrupted && dj_pose_allowed() && fg_history_alloc(&poses.history);
     fg_history_begin(&poses.history);
@@ -110,22 +111,73 @@ static int pose_prepare(int overlayActive) {
     else fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
     return 1;
 }
-/* The midpoint fence has completed. No descriptor reset, ring advance or
- * texture upload between the two passes. Restore all vertex constants first. */
+/* Recorded midpoint offsets must remain immutable until slot recycling.
+ * Reserve original palettes in unused space in the same ring slice. Never
+ * call ring_take here: a flush could invalidate recorded state. */
+static int pose_split9(void){
+    FgHistory *h=&poses.history;
+    if(movie_ready7() || h->failed || !h->moving || !h->current_n)return 0;
+    const VkDeviceSize bytes=sizeof h->current[0].constants,align=vk.ubo_align;
+    VkDeviceSize at=(vk.ubo.at+align-1)&~(align-1),end=vk.ubo.end;
+    VkDeviceSize stride=(bytes+align-1)&~(align-1);
+    if(at>end || end>vk.ubo.size || end>UINT32_MAX || h->moving>(end-at)/stride)return 0;
+    unsigned counted=0;
+    for(unsigned j=0;j<h->current_n;j++){
+        const FgEntry *e=&h->current[j];
+        if((j && e->offset<=h->current[j-1].offset) || e->offset<vk.ubo.begin ||
+           (VkDeviceSize)e->offset+bytes>vk.ubo.at)return 0;
+        counted+=e->paired && e->changed;
+    }
+    if(counted!=h->moving)return 0;
+    unsigned j=0;
+    for(unsigned i=0;i<poses.n;i++){
+        const PoseDraw *d=&poses.draws[i];
+        if(d->kind!=1 && d->kind!=2)continue;
+        if(j && d->offsets[1]==h->current[j-1].offset)continue;
+        if(j==h->current_n || d->offsets[1]!=h->current[j].offset)return 0;
+        ++j;
+    }
+    if(j!=h->current_n)return 0;
+    j=0;
+    uint32_t original=0;
+    for(unsigned i=0;i<poses.n;i++){
+        PoseDraw *d=&poses.draws[i];
+        if(d->kind!=1 && d->kind!=2)continue;
+        if(!j || d->offsets[1]!=h->current[j-1].offset){
+            const FgEntry *e=&h->current[j++];
+            original=e->offset;
+            if(e->paired && e->changed){
+                memcpy(vk.ubo.map+at,e->constants,bytes);
+                original=(uint32_t)at;
+                at+=stride;
+            }
+        }
+        d->offsets[1]=original;
+    }
+    vk.ubo.at=at;
+    return 1;
+}
 static int pose_replay(void) {
     VkCommandBufferBeginInfo info={ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     info.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if(!movie_ready7())fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,0);
-    if(vkResetCommandPool(vk.dev,vk.pool,0)!=VK_SUCCESS ||
-       vkBeginCommandBuffer(vk.cmd,&info)!=VK_SUCCESS ||
+    if(poses.split9){
+        pose_commands9();
+    }else{
+        if(!movie_ready7())fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,0);
+        if(vkResetCommandPool(vk.dev,vk.pool,0)!=VK_SUCCESS)return 0;
+    }
+    if(vkBeginCommandBuffer(vk.cmd,&info)!=VK_SUCCESS ||
        vkBeginCommandBuffer(vk.cmd_up,&info)!=VK_SUCCESS)return 0;
     vk.frame_open=1;
+    if(poses.split9)pose_order9();
     if(movie_ready7())movie_write7(1);
     if(!pose_snapshot(poses.preserve,1))return 0;
-    pass_begin();
+    unsigned first=0;
+    if(poses.n && !poses.draws[0].kind && pass_clear9(poses.draws[0].clear,poses.draws[0].count))first=1;
+    else pass_begin();
     const PoseDraw *last=NULL;
     int indexBound=0;
-    for(unsigned i=0;i<poses.n;i++) {
+    for(unsigned i=first;i<poses.n;i++) {
         const PoseDraw *d=&poses.draws[i];
         if(!d->kind) {vkCmdClearAttachments(vk.cmd,d->count,d->clear,1,&d->rect);continue;}
         if(!last || last->pipeline!=d->pipeline)vkCmdBindPipeline(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,d->pipeline);

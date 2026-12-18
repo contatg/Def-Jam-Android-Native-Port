@@ -307,6 +307,11 @@ typedef struct {
     VkFence fence;
     VkSemaphore acquired;
     VkDescriptorPool dpool;
+#if defined(__ANDROID__)
+    VkCommandBuffer replay9, replay_up9;
+    VkSemaphore acquire9;
+    VkFence spare9;
+#endif
     uint64_t serial;
     int pending;
 } VkFrameSlot;
@@ -441,6 +446,9 @@ static struct {
     VkDeviceMemory color_mem, depth_mem;
     VkImageView    color_view, depth_view;
     VkRenderPass   pass;
+#if defined(__ANDROID__)
+    VkRenderPass clear_pass9[8];
+#endif
     VkFramebuffer  fb;
 
     /* The picture after the gamma ramp, which is what the window is given. */
@@ -873,7 +881,7 @@ static void frame_begin(void)
 #endif
 }
 
-static void pass_begin(void)
+static void pass_begin_with9(VkRenderPass selected,const VkClearValue *values)
 {
     VkRenderPassBeginInfo rp = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     VkViewport vp;
@@ -881,7 +889,11 @@ static void pass_begin(void)
     frame_begin();
     if (vk.in_pass)
         return;
-    rp.renderPass = vk.pass;
+    rp.renderPass = selected;
+    if(values){
+        rp.clearValueCount=2;
+        rp.pClearValues=values;
+    }
     rp.framebuffer = vk.fb;
     rp.renderArea.extent.width = vk.tw;
     rp.renderArea.extent.height = vk.th;
@@ -902,6 +914,28 @@ static void pass_begin(void)
     vk.scissor_dirty = 1;
 }
 
+static void pass_begin(void){pass_begin_with9(vk.pass,NULL);}
+#if defined(__ANDROID__)
+static unsigned tile_clears9;
+/* dev_Clear covers the entire render area. Retain LOAD on untouched aspects. */
+static int pass_clear9(const VkClearAttachment *att,unsigned n){
+    if(vk.in_pass || !n || n>2)return 0;
+    VkClearValue values[2]={0};
+    unsigned mask=0;
+    for(unsigned i=0;i<n;i++){
+        unsigned bits=att[i].aspectMask;
+        if(!bits || bits>7 || (bits&mask))return 0;
+        if(bits==VK_IMAGE_ASPECT_COLOR_BIT)values[0]=att[i].clearValue;
+        else if(!(bits&VK_IMAGE_ASPECT_COLOR_BIT))values[1]=att[i].clearValue;
+        else return 0;
+        mask|=bits;
+    }
+    if(!vk.clear_pass9[mask])return 0;
+    pass_begin_with9(vk.clear_pass9[mask],values);
+    ++tile_clears9;
+    return 1;
+}
+#endif
 static void pass_end(void)
 {
     if (vk.in_pass) {
@@ -929,7 +963,22 @@ static int movie_ready7(void){
     return movie7.ready && movie7.bound && movie7.frame==vk.frame;
 }
 static void movie_write7(int restore);
+static void pose_commands9(void){
+    VkFrameSlot *f=&s_vk_frames[s_vk_frame_slot];
+    vk.cmd=f->replay9;
+    vk.cmd_up=f->replay_up9;
+    vk.acquired=f->acquire9;
+}
+static void pose_order9(void){
+    /* Serialize shared attachment and snapshot reuse on the graphics queue. */
+    VkMemoryBarrier dep={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    dep.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    dep.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(vk.cmd_up,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&dep,0,NULL,0,NULL);
+}
 #include "d3d8_pose_replay.h"
+static unsigned split_count9,fallback_count9;
 #endif
 static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int synchronous)
 {
@@ -949,13 +998,25 @@ static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int 
         si.pWaitDstStageMask = &stage;
     }
     if (signal) { si.signalSemaphoreCount = 1; si.pSignalSemaphores = &signal; }
-    result = vkResetFences(vk.dev, 1, &f->fence);
-    if (result == VK_SUCCESS) result = vkQueueSubmit(vk.queue, 1, &si, f->fence);
+    VkFence submit_fence=f->fence;
+#if defined(__ANDROID__)
+    if(vk.cmd==f->replay9 && f->replay9)submit_fence=f->spare9;
+#endif
+    result = vkResetFences(vk.dev, 1, &submit_fence);
+    if (result == VK_SUCCESS) result = vkQueueSubmit(vk.queue, 1, &si, submit_fence);
     vk.frame_open = 0;
     if (result != VK_SUCCESS) {
         LOG("frame submit failed (%d); not presenting an unsignalled image", (int)result);
         return result;
     }
+#if defined(__ANDROID__)
+    /* The later fence covers both submissions on vk.queue. Rotate only on
+     * success: an aborted replay still leaves the midpoint fence tracked. */
+    if(submit_fence!=f->fence){
+        f->spare9=f->fence;
+        vk.fence=f->fence=submit_fence;
+    }
+#endif
     f->serial = ++g_submits_queued; f->pending = 1;
     if (synchronous) {
         ++g_sync_submits;
@@ -3488,6 +3549,10 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const
                     (double)g_submit_ticks * 1000.0 / (double)qf.QuadPart / frames,
                     (double)g_pace_ticks * 1000.0 / (double)qf.QuadPart / frames);
             g_submit_ticks = g_pace_ticks = 0;
+            if(split_count9 || fallback_count9){
+                fprintf(stderr,"[POSE9] async_pairs=%u fenced_pairs=%u tile_clears=%u\n",split_count9,fallback_count9,tile_clears9);
+                tile_clears9=split_count9=fallback_count9=0;
+            }
 #endif
             LOG("[VKQUEUE] %u contexts: %llu async, %llu sync submits; %llu busy fences; completed %llu/%llu",
                 s_vk_frame_count, (unsigned long long)g_async_submits, (unsigned long long)g_sync_submits,
@@ -3613,6 +3678,14 @@ acquire_pose:
     }
     int async = !midpoint && s_vk_frame_count > 1 && !s_vk_wide_rings && !shot
              && (!have || s_vk_present_ready);
+#if defined(__ANDROID__)
+    if(midpoint && !movie_ready7()){
+        VkFrameSlot *slot=&s_vk_frames[s_vk_frame_slot];
+        poses.split9=s_vk_frame_count==2 && s_vk_present_ready && !shot &&
+            !s_vk_wide_rings && slot->replay9 && pose_split9();
+        if(poses.split9){async=1;++split_count9;}else ++fallback_count9;
+    }
+#endif
     VkSemaphore done = async && have ? vk.present_done[image] : VK_NULL_HANDLE;
     if (frame_submit_present(have ? vk.acquired : VK_NULL_HANDLE, done, !async, !midpoint && vk.swap != VK_NULL_HANDLE) != VK_SUCCESS)
         return D3DERR_INVALIDCALL;
@@ -3731,13 +3804,19 @@ static HRESULT __stdcall dev_Clear(IDirect3DDevice8 *s, DWORD count, const D3DRE
     }
     if (!n)
         return D3D_OK;
-    pass_begin();
+    frame_begin();
+#if defined(__ANDROID__)
+    int folded9=pass_clear9(att,n);
+    if(!folded9)
+#endif
+        pass_begin();
     memset(&rect, 0, sizeof rect);
     rect.rect.extent.width = vk.tw;
     rect.rect.extent.height = vk.th;
     rect.layerCount = 1;
 #if defined(__ANDROID__)
     if(poses.enabled)pose_clear(att,n,&rect);
+    if(folded9)return D3D_OK;
 #endif
     vkCmdClearAttachments(vk.cmd, n, att, 1, &rect);
     return D3D_OK;
@@ -4415,6 +4494,25 @@ static void frame_slots_make(const VkDescriptorPoolCreateInfo *dpci)
                 f->cmd = cbs[0]; f->cmd_up = cbs[1]; s_vk_frame_count = 2;
             }
         }
+        /* Slot pool reset occurs only after the final fence. */
+        if(s_vk_frame_count==2 && !getenv("RECOMP_POSE_FENCED9")){
+            for(unsigned i=0;i<2;i++){
+                VkFrameSlot *slot=&s_vk_frames[i];
+                ai.commandPool=slot->pool;
+                VkFence fence9=VK_NULL_HANDLE;
+                VkSemaphore sem9=VK_NULL_HANDLE;
+                if(vkCreateFence(vk.dev,&fi,NULL,&fence9)!=VK_SUCCESS)continue;
+                if(vkCreateSemaphore(vk.dev,&si,NULL,&sem9)!=VK_SUCCESS){
+                    vkDestroyFence(vk.dev,fence9,NULL);continue;
+                }
+                if(vkAllocateCommandBuffers(vk.dev,&ai,cbs)!=VK_SUCCESS){
+                    vkDestroySemaphore(vk.dev,sem9,NULL);
+                    vkDestroyFence(vk.dev,fence9,NULL);continue;
+                }
+                slot->spare9=fence9;slot->acquire9=sem9;
+                slot->replay9=cbs[0];slot->replay_up9=cbs[1];
+            }
+        }
         if (s_vk_frame_count < 2) {
             if (f->dpool) vkDestroyDescriptorPool(vk.dev, f->dpool, NULL);
             if (f->acquired) vkDestroySemaphore(vk.dev, f->acquired, NULL);
@@ -4571,6 +4669,16 @@ static int resources_make(void)
     rpci.dependencyCount = 1; rpci.pDependencies = &dep;
     if (vkCreateRenderPass(vk.dev, &rpci, NULL, &vk.pass) != VK_SUCCESS)
         return 0;
+#if defined(__ANDROID__)
+    /* Compatible passes differ only in load operations. */
+    for(unsigned mask=1;mask<8;mask++){
+        att[0].loadOp=(mask&VK_IMAGE_ASPECT_COLOR_BIT)?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
+        att[1].loadOp=(mask&VK_IMAGE_ASPECT_DEPTH_BIT)?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
+        att[1].stencilLoadOp=(mask&VK_IMAGE_ASPECT_STENCIL_BIT)?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD;
+        if(vkCreateRenderPass(vk.dev,&rpci,NULL,&vk.clear_pass9[mask])!=VK_SUCCESS)
+            vk.clear_pass9[mask]=VK_NULL_HANDLE;
+    }
+#endif
     views[0] = vk.color_view;
     views[1] = vk.depth_view;
     fbci.renderPass = vk.pass;

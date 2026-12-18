@@ -16,13 +16,21 @@ static struct {
  int emitted_scissor_valid,retired_n,frame_open,rs[16];
  uint32_t dyn_off[3];float blend_color[4];
  VkRect2D emitted_scissor;VkPipeline bound_pipe;VkDescriptorSet bound_set;
- struct { unsigned char *map; unsigned size; } ubo;
+ struct { unsigned char *map; VkDeviceSize size,begin,at,end; } ubo;
+ VkDeviceSize ubo_align;
 } vk;
 static int s_vk_wide_rings,s_surface_lost,s_upscale144,s_filter144,s_spatial34;
 
 int dj_pose_allowed(void){return allowed;}
 #define GetTickCount64() ((uint64_t)clock_ms)
-#define vkResetCommandPool(...) 0
+static int resets9,commands9,orders9,fold9,folds9;
+static void pose_commands9(void){++commands9;}
+static void pose_order9(void){++orders9;}
+static int pass_clear9(const VkClearAttachment *a,unsigned n){
+ if(fold9&&n==2&&a[0].aspectMask==1&&a[1].aspectMask==2){++folds9;return 1;}
+ return 0;
+}
+#define vkResetCommandPool(...) (++resets9,0)
 #define vkBeginCommandBuffer(cmd,info) ((info)->flags?0:1)
 #define pass_begin() ((void)0)
 #define pass_end() ((void)0)
@@ -145,8 +153,49 @@ int main(void){
  uint32_t pixels[2];
  dj_video_row(uyvy,NULL,pixels,2,1);assert(pixels[0]==0xff000000u && pixels[1]==0xffffffffu);
  dj_video_row(dark,light,pixels,2,0);assert(pixels[0]==0xff7f7f7fu && pixels[0]==pixels[1]);
+ pose_reset();transfer_ok=1;
+ vk.ubo.begin=0;vk.ubo.at=3100;vk.ubo.end=sizeof memory;vk.ubo_align=256;
+ record(0,1);assert(!pose_prepare(0));fg_history_finish(&poses.history,1);
+ record(1,1);pose_capture(1,0,0,3,1,3,c);
+ assert(pose_prepare(0));assert(value()==.5f);
+ vk.ubo.end=3200;assert(!pose_split9());assert(vk.ubo.at==3100&&poses.draws[1].offsets[1]==16);
+ vk.ubo.end=sizeof memory;
+ poses.draws[3].offsets[1]=24;assert(!pose_split9());poses.draws[3].offsets[1]=16;
+ poses.split9=pose_split9();assert(poses.split9);
+ assert(poses.draws[1].offsets[1]==3328 && poses.draws[3].offsets[1]==3328);
+ assert(poses.draws[2].offsets[1]==16 && vk.ubo.at==6400);
+ float copy9;memcpy(&copy9,memory+3328,4);assert(copy9==1.0f);
+ int old_resets=resets9,old_clears=clears;fold9=1;
+ assert(pose_replay() && value()==.5f && commands9==1 && orders9==1 && resets9==old_resets);
+ assert(folds9==1&&clears==old_clears);fold9=0;
+ fg_history_finish(&poses.history,1);record(1.1f,1);assert(!poses.split9);
+ assert(pose_prepare(0)&&pose_replay()&&resets9==old_resets+1);
+ pose_reset();
+ vk.ubo.begin=16384;vk.ubo.at=25600;vk.ubo.end=sizeof memory;
+ for(int step=0;step<2;step++){
+   clock_ms+=33;pose_begin();
+   for(unsigned j=0;j<3;j++){
+     c[0]=step?(j==1?99.f:1.f):0.f;
+     vk.dyn_off[1]=16384+3072*j;
+     memcpy(memory+vk.dyn_off[1],c,sizeof c);
+     pose_capture(1,0,0,3,j+1,3,c);
+     pose_capture(1,0,0,3,j+1,3,c);
+   }
+   if(!step){assert(!pose_prepare(0));fg_history_finish(&poses.history,1);}
+ }
+ assert(pose_prepare(0)&&poses.history.moving==2);
+ poses.split9=pose_split9();assert(poses.split9 && vk.ubo.at==31744);
+ for(unsigned j=0;j<3;j++){
+   unsigned off=poses.draws[2*j].offsets[1];assert(off==poses.draws[2*j+1].offsets[1]);
+   assert(off==(j==1?19456u:j==0?25600u:28672u));
+   float original,mid;
+   memcpy(&original,memory+off,4);memcpy(&mid,memory+16384+j*3072,4);
+   assert(original==(j==1?99.f:1.f)&&mid==(j==1?99.f:.5f));
+ }
+ assert(pose_replay());
+ vk.ubo.begin=0;vk.dyn_off[1]=16;
  pose_reset();movie=1;transfer_ok=1;record(1,1);assert(!pose_prepare(0));
  record(1,1);assert(!pose_prepare(0)&&dj_pose_reason()==15);
- ready=1;record(1,1);assert(pose_prepare(0)&&writes==1);assert(pose_replay()&&writes==3);
+ ready=1;record(1,1);assert(pose_prepare(0)&&writes==1);assert(!pose_split9());assert(pose_replay()&&writes==3);
  pose_reset();return 0;
 }

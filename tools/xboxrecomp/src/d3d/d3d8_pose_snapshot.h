@@ -1,6 +1,6 @@
 /* Preserve the guest's LOAD semantics across the two passes.
- * cmd_up runs before the entire draw command buffer. The midpoint fence
- * completes before replay, so no CPU readback or extra wait is needed.
+ * cmd_up runs before the entire draw command buffer. The replay upload buffer
+ * follows the midpoint fence or the explicit same-queue dependency.
  * Like the main target, these images live for the device lifetime. */
 typedef struct {
     VkImage image;
