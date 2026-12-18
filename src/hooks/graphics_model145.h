@@ -5,9 +5,9 @@ namespace graphics145 {
 enum { SCALE,ASPECT,FPS,VSYNC,BILINEAR,HUD,HUD_POSITION,FXAA,FSR,SHARPNESS,FILTER,ANISO,GAMMA,VIGNETTE,PRESET,PRELOAD,BARRIERS,TEXTURES,SPATIAL,MATRIX_REPLAY,STORY_SUBTITLES,HUD_STYLE,COUNT };
 struct Row {const char *section,*key;const int *choices;int count,def,page;bool restart;const char *label[3];};
 inline const Row *rows(){
- static const int boolean[]={0,1},scales[]={480,540,720,960,1080,1440,1920,2160},aspects[]={0,1,2,3,5},fps[]={-1,30,60,0},positions[]={0,1,2},bilinear[]={1,0},sharp[]={0,40,80,120,160,200},filters[]={0,1,2,3,4,5},presets[]={0,1,2,3},aniso[]={1,2,4,8,16},spatial[]={0,1,2},engines[]={0,1,2};
+ static const int boolean[]={0,1},scales[]={320,360,480,540,720,960,1080,1440,1920,2160},aspects[]={0,1,2,3,5},fps[]={-1,30,60,0},positions[]={0,1,2},bilinear[]={1,0},sharp[]={0,40,80,120,160,200},filters[]={0,1,2,3,4,5},presets[]={0,1,2,3},aniso[]={1,2,4,8,16},spatial[]={0,1,2},engines[]={0,1,2};
  static const Row r[]={
- {"display","render_height151",scales,8,480,0,true,{"Render resolution","Resolução interna","Resolución interna"}},
+ {"display","render_height151",scales,10,480,0,true,{"Render resolution","Resolução interna","Resolución interna"}},
  {"display","aspect",aspects,5,2,0,true,{"Aspect ratio","Formato da tela","Formato de pantalla"}},
  {"vksched","present_limit",fps,4,-1,0,false,{"Frame limit","Limite de quadros","Límite de cuadros"}},
  {"display","vsync",boolean,2,0,0,true,{"Vertical sync","Sincronização vertical","Sincronización vertical"}},
@@ -26,7 +26,7 @@ inline const Row *rows(){
  {"graphics","precise_barriers144",boolean,2,1,2,true,{"Optimized Vulkan sync","Sincronização Vulkan otimizada","Sincronización Vulkan optimizada"}},
  {"textures","enabled",boolean,2,0,2,true,{"Texture packs / mods","Pacotes de textura / mods","Paquetes de texturas / mods"}},
  {"graphics","spatial34",spatial,3,0,3,true,{"Spatial upscaler","Ampliação espacial","Ampliación espacial"}},
- {"graphics","matrix_replay",boolean,2,0,3,false,{"Pose interpolation","Interpolação de poses","Interpolación de poses"}},
+ {"graphics","matrix_replay",boolean,2,0,0,false,{"Pose interpolation","Interpolação de poses","Interpolación de poses"}},
  {"language","story_subtitles",engines,3,1,0,true,{"Story subtitles","Legendas da História","Subtítulos de Historia"}},
  {"graphics","hud_style",positions,3,0,0,false,{"FPS counter style","Estilo do contador de FPS","Estilo del contador de FPS"}}
  };return r;
@@ -37,7 +37,7 @@ struct Draft {
  void load(int id,int v){value[id]=saved[id]=sanitized(id,v);}
  void preset(int v){
   if(v==0)return;
-  value[SCALE]=v==3?960:480;value[FPS]=-1;value[VSYNC]=v==3?1:0;
+  value[SCALE]=v==3?960:v==1?360:480;value[FPS]=-1;value[VSYNC]=v==3?1:0;
   value[BILINEAR]=v==1?1:0;value[FXAA]=v==3?1:0;value[FSR]=0;
   value[FILTER]=0;value[ANISO]=v==3?4:1;value[GAMMA]=v==1?0:1;
   value[VIGNETTE]=v==1?0:1;value[TEXTURES]=0;value[PRELOAD]=1;value[BARRIERS]=1;

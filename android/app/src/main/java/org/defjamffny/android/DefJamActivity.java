@@ -245,8 +245,15 @@ public final class DefJamActivity extends SDLActivity {
         @Override public void run() {
             if (fpsView != null) {
                 try {
-                    reportRuntime123();fpsView.update(nativeFrameStats());
-                } catch (UnsatisfiedLinkError ignored) { }
+                    reportRuntime123();
+                    float[] sample=nativeFrameStats();
+                    if(sample!=null && sample.length>=6 && sample[0]<=0)
+                        sample[0]=nativeGetFps();
+                    fpsView.update(sample);
+                } catch (UnsatisfiedLinkError unavailable) {
+                    try { fpsView.update(new float[]{nativeGetFps(),0,0,0,0,0}); }
+                    catch (UnsatisfiedLinkError ignored) { }
+                }
                 hudHandler.postDelayed(this, 250);
             }
         }

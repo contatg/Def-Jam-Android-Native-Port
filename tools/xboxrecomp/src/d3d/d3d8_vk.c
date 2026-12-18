@@ -227,7 +227,7 @@ void d3d8_present_enable_scaling(int enable)       { s_scaling = enable; }
 void d3d8_present_set_render_scale(unsigned scale) { s_render_scale = scale < 1 ? 1 : scale > 4 ? 4 : scale; }
 /* Startup only; 0 preserves existing integer-scale configurations. */
 void d3d8_present_set_render_height151(unsigned height) {
-    switch(height){case 480:case 540:case 720:case 960:case 1080:case 1440:case 1920:case 2160:s_render_height151=height;break;
+    switch(height){case 320:case 360:case 480:case 540:case 720:case 960:case 1080:case 1440:case 1920:case 2160:s_render_height151=height;break;
     default:s_render_height151=0;break;}
 }
 void d3d8_present_set_canvas_aspect(unsigned num, unsigned den) { s_canvas_num = num; s_canvas_den = den; }

@@ -138,7 +138,7 @@ static RecompSetting g_display_settings[] = {
       "Widest horizontal field of view widescreen may use, in degrees (only very wide screens reach it)." },
 #if defined(__ANDROID__)
     { "display", "render_height151", RECOMP_SETTING_INT, 0, 0, 2160, NULL, NULL,
-      RECOMP_SETTING_RESTART, "Internal vertical resolution:480,540,720,960,1080,1440,1920,2160. 0 keeps legacy render_scale. Width follows aspect. Restart required." },
+      RECOMP_SETTING_RESTART, "Internal vertical resolution:320,360,480,540,720,960,1080,1440,1920,2160. 0 keeps legacy render_scale. Width follows aspect. Restart required." },
 #endif
     { "display", "render_scale", RECOMP_SETTING_INT, RENDER_DEFAULT145, 1, 4, NULL, "RECOMP_RENDER_SCALE",
       RECOMP_SETTING_RESTART,

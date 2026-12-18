@@ -28,6 +28,15 @@ final class FrameHudView extends View {
             rate=Math.round(fps)+" → "+Math.round(values[8])+" FPS";
             compactRate=rate;
         }
+        if(values.length>=10 && values[9]>0 && values[9]<5){
+            int state=(int)values[9];
+            String status=state==1?UiText.tr("standby","espera","espera"):
+                state==2?UiText.tr("set 30/60","use 30/60","usa 30/60"):
+                state==3?UiText.tr("display Hz","Hz da tela","Hz pantalla"):
+                UiText.tr("scene","cena","escena");
+            compactRate+=" | "+status;
+            detail+=" | "+status;
+        }
         setContentDescription(rate+", "+detail);invalidate();
     }
     @Override protected void onDraw(Canvas c){

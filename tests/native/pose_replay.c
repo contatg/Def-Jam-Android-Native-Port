@@ -54,6 +54,8 @@ int main(void){
  record(1,1);assert(pose_prepare());assert(value()==.5f);
  assert(pose_replay() && value()==1 && draws==2 && clears==1);
  fg_history_finish(&poses.history,1);
+ clock_ms+=17;record(1.1f,1);assert(pose_prepare());assert(pose_replay());
+ fg_history_finish(&poses.history,1);
  record(1.2f,2);assert(!pose_prepare());
  record(99,1);assert(!pose_prepare());
  record(1.2f,1);vk.retired_n=1;assert(!pose_prepare());vk.retired_n=0;

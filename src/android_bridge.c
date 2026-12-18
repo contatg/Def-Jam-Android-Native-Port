@@ -214,16 +214,22 @@ void defjam_android_present_observed(uint64_t present_ns,int accepted) {
 }
 // Only the render thread records output. Keep simulation and power telemetry at source rate.
 extern int netplay_active(void);
-static _Atomic int pose_enabled, pose_millihz, pose_blocked, pose_output;
+static _Atomic int pose_enabled, pose_millihz, pose_blocked, pose_output, pose_source;
+static _Atomic uint64_t pose_last_present;
 void dj_pose_enable(int on) { atomic_store(&pose_enabled,on); }
 static int pose_requested(void) {
     return atomic_load(&pose_enabled) && !atomic_load(&pose_blocked)
         && defjam_android_combat_active() && !netplay_active();
 }
-int dj_pose_allowed(void) {
+static int pose_target(void) {
     int limit=atomic_load(&s_frame_limit);
-    return pose_requested() && atomic_load(&pose_millihz)>=119000
-        && defjam_sched_limit(1)==60 && (limit<0 || limit==60);
+    int cap=limit<0?defjam_sched_limit(1):defjam_sched_apply_limit138(limit,1);
+    return cap==30?60:cap==60?120:0;
+}
+int dj_pose_allowed(void) {
+    if(!pose_requested())return 0;
+    int hz=pose_target();
+    return hz && atomic_load(&pose_millihz)>=hz*1000-1000;
 }
 void dj_pose_present(int middle) {
     static uint64_t start;
@@ -231,11 +237,13 @@ void dj_pose_present(int middle) {
     struct timespec ts;
     if(clock_gettime(CLOCK_MONOTONIC,&ts))return;
     uint64_t now=(uint64_t)ts.tv_sec*1000000000ull+ts.tv_nsec;
+    atomic_store(&pose_last_present,now);
     if(!start || now-start>1000000000ull){
-        start=now;frames=extra=0;atomic_store(&pose_output,0);return;
+        start=now;frames=extra=0;atomic_store(&pose_output,0);atomic_store(&pose_source,0);return;
     }
     ++frames;extra+=middle!=0;
     if(now-start>=400000000ull){
+        atomic_store(&pose_source,(int)((frames-extra)*1000000000000ull/(now-start)));
         atomic_store(&pose_output,extra?(int)(frames*1000000000000ull/(now-start)):0);
         frames=extra=0;start=now;
     }
@@ -246,11 +254,20 @@ JNIEXPORT void JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerDis
 }
 JNIEXPORT jint JNICALL Java_org_defjamffny_android_DefJamActivity_nativePowerState25(JNIEnv *env,jclass cls){
     (void)env;(void)cls;int base=defjam_power25_ui();
-    return pose_requested()?((1<<20)|(1<<21)|2|(120<<8)|(base&1)):base;
+    int target=pose_requested()?pose_target():0;
+    return target?((1<<20)|(1<<21)|2|(target<<8)|(base&1)):base;
 }
 JNIEXPORT jfloatArray JNICALL
 Java_org_defjamffny_android_DefJamActivity_nativeFrameStats(JNIEnv *env,jclass cls) {
-    (void)cls;float values[10]={0};defjam_monitor_hud(values);values[8]=atomic_load(&pose_output)/1000.f;
+    (void)cls;float values[10]={0};defjam_monitor_hud(values);
+    uint64_t last=atomic_load(&pose_last_present),now=input_now_ns();
+    if(last && now>=last && now-last<1000000000ull){
+        if(values[0]<=0)values[0]=atomic_load(&pose_source)/1000.f;
+        if(pose_requested())values[8]=atomic_load(&pose_output)/1000.f;
+    }
+    if(atomic_load(&pose_enabled)){
+        values[9]=!pose_requested()?1:!pose_target()?2:!dj_pose_allowed()?3:values[8]>0?5:4;
+    }
     jfloatArray result=(*env)->NewFloatArray(env,10);
     if(result)(*env)->SetFloatArrayRegion(env,result,0,10,values);
     return result;

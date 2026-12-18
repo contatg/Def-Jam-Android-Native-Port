@@ -74,7 +74,7 @@ static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
 }
 static int pose_prepare(void) {
     ULONGLONG now=GetTickCount64();
-    int continuous=poses.previous_ms && now-poses.previous_ms<=40;
+    int continuous=poses.previous_ms && now-poses.previous_ms<=50;
     poses.previous_ms=now;
     if(!poses.enabled || !continuous || !dj_pose_allowed() || vk.retired_n ||
        s_vk_wide_rings || s_surface_lost || s_upscale144 || s_filter144 || s_spatial34 ||

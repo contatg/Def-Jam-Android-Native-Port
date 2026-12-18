@@ -114,17 +114,9 @@ public final class LauncherActivity extends Activity {
         prefs().edit().putBoolean("async_render", true)
                 .putBoolean("parallel_vertices", false).commit();
         prefs().edit().remove("lsfg27_pending").putBoolean("framegen",false).apply();
-        if (state == null && !getIntent().getBooleanExtra("restart_game148",false)
-                && hasStorage() && new File(root(),"game/default.xbe").isFile()) {
-            play();
-            return;
-        }
-        showLauncher();
-        if(getIntent().getBooleanExtra("restart_game148",false)){
-            getIntent().removeExtra("restart_game148");
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->{if(!isFinishing())play();},1200);
+        // onResume handles both a cold start and returning from storage setup.
+        // Do not inflate the launcher before deciding whether setup is needed.
 
-        }
     }
 
     @Override
@@ -132,8 +124,14 @@ public final class LauncherActivity extends Activity {
         super.onResume();
         CrashReport35.collect(this);
         forceLandscape();
+        if (isFinishing()) return;
         if(hasStorage())OnlineArtInstaller.hideLegacy(this,root());
-        if (!isFinishing()) showLauncher();
+        if (hasStorage() && new File(root(),"game/default.xbe").isFile()) {
+            getIntent().removeExtra("restart_game148");
+            play();
+            if (isFinishing()) return;
+        }
+        showLauncher();
         GitHubUpdates.onLauncherResume(this);
     }
 
@@ -594,6 +592,7 @@ public final class LauncherActivity extends Activity {
         Intent intent=new Intent(this,DefJamActivity.class).putExtra("defjam_launch",launch).putExtra("open_online",online);
         if(gamePid27()>0)intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);
+        finish();
     }
 
     /* Match the existing native precedence when loading the selector. On Play
