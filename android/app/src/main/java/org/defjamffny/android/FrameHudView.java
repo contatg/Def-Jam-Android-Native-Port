@@ -24,31 +24,11 @@ final class FrameHudView extends View {
         compactRate=fps>.1f?Math.round(fps)+" FPS":"-- FPS";
         rate=fps>.1f?String.format(Locale.US,"%.1f FPS",fps):"-- FPS";
         detail=mean<=0?"-- ms  |  p99 --":String.format(Locale.US,"%.1f ms  |  p99 %s",mean,Float.isInfinite(p99)?">800":String.format(Locale.US,"%.1f",p99));
-        if (values.length>=9 && values[8]>0) {
-            rate=Math.round(fps)+" → "+Math.round(values[8])+" FPS";
-            compactRate=rate;
+        if(values.length>=9 && values[8]>0){
+            detail="";
+            compactRate=rate=Math.round(values[8])+" FPS";
         }
-        if(values.length>=10 && values[9]>0 && values[9]<5){
-            int state=(int)values[9];
-            String status=state==1?UiText.tr("standby","espera","espera"):
-                state==2?UiText.tr("set 30/60","use 30/60","usa 30/60"):
-                state==3?UiText.tr("display Hz","Hz da tela","Hz pantalla"):
-                UiText.tr("scene","cena","escena");
-            if(state==4)switch((int)values[7]){
-                case 6: status="buffer";break;
-                case 7: status="capture";break;
-                case 13: status="GPU copy";break;
-                case 14: status="scissor";break;
-                case 8: status=">65 ms";break;
-                case 9: status=UiText.tr("filter","filtro","filtro");break;
-                case 10: status=UiText.tr("no pose","sem pose","sin pose");break;
-                case 11: status=UiText.tr("no motion","sem movimento","sin movimiento");break;
-                case 12: status=UiText.tr("match <75%","pares <75%","pares <75%");break;
-            }
-            compactRate+=" | "+status;
-            detail+=" | "+status;
-        }
-        setContentDescription(rate+", "+detail);invalidate();
+        setContentDescription(detail.isEmpty()?rate:rate+", "+detail);invalidate();
     }
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);
@@ -83,7 +63,8 @@ final class FrameHudView extends View {
         paint.setStyle(Paint.Style.FILL);paint.setColor(0xe8101318);c.drawRoundRect(0,0,w,h,dp(12),dp(12),paint);
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0xff8a713c);c.drawRoundRect(dp(.5f),dp(.5f),w-dp(.5f),h-dp(.5f),dp(12),dp(12),paint);
         paint.setStyle(Paint.Style.FILL);paint.setTypeface(typeface);paint.setTextSize(dp(19));
-        paint.setColor(0xffe5e9ed);if(paint.measureText(rate)>w-dp(24))paint.setTextSize(Math.max(dp(10),paint.getTextSize()*(w-dp(24))/paint.measureText(rate)));c.drawText(rate,dp(12),dp(25),paint);
+        paint.setColor(0xffe5e9ed);if(paint.measureText(rate)>w-dp(24))paint.setTextSize(Math.max(dp(10),paint.getTextSize()*(w-dp(24))/paint.measureText(rate)));if(detail.isEmpty()){c.drawText(rate,(w-paint.measureText(rate))/2,(h-paint.ascent()-paint.descent())/2,paint);return;}
+        c.drawText(rate,dp(12),dp(25),paint);
         paint.setColor(0xffb8bec7);paint.setTextSize(dp(10));c.drawText(detail,dp(12),dp(42),paint);
     }
 }

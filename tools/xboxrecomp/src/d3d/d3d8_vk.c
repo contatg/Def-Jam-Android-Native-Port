@@ -915,6 +915,20 @@ static void pass_end(void)
 #if defined(__ANDROID__)
 static int s_surface_lost;
 #include "d3d8_pose_snapshot.h"
+#include "d3d8_video_mix.h"
+extern int dj_movie_note(void);
+static struct {
+    uint8_t pixels[2][DJ_MOVIE_BYTES];
+    uint32_t original[DJ_MOVIE_W*DJ_MOVIE_H];
+    unsigned slot,format,ready,bound;
+    uint64_t frame,last_ms;
+    VkDeviceSize at;
+    VkImage image;
+} movie7;
+static int movie_ready7(void){
+    return movie7.ready && movie7.bound && movie7.frame==vk.frame;
+}
+static void movie_write7(int restore);
 #include "d3d8_pose_replay.h"
 #endif
 static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int synchronous)
@@ -1783,6 +1797,14 @@ static int tex_to_rgba(const VkTex *t, uint8_t *dst)
     uint8_t *work;
     int ok;
 
+#if defined(__ANDROID__)
+    if((t->format==0x24 || t->format==0x25) && t->sys && t->width && !(t->width&1u)
+       && t->pitch>=t->width*2u){
+        for(uint32_t row=0;row<t->height;row++)
+            dj_video_row(t->sys+(size_t)row*t->pitch,NULL,(uint32_t*)dst+(size_t)row*t->width,t->width,t->format==0x25);
+        return 1;
+    }
+#endif
     /* Linear A8R8G8B8 (the texture packs' format, and movie frames): swap red and blue
      * straight into the destination. The general path below builds the image in a side
      * buffer, reorders it byte by byte and copies it again, which took 15 to 25 ms for a
@@ -1942,6 +1964,33 @@ static int upload_level_impl123(VkTex *t, UINT level, VkDeviceSize at)
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, level, 1);
     return 1;
 }
+#if defined(__ANDROID__)
+static void movie_write7(int restore){
+    if(!movie_ready7())return;
+    const uint8_t *cur=movie7.pixels[movie7.slot],*prev=movie7.pixels[movie7.slot^1];
+    uint32_t *dst=(uint32_t*)(vk.stage.map+movie7.at);
+    if(restore)memcpy(dst,movie7.original,sizeof movie7.original);
+    else dj_video_row(cur,prev,dst,DJ_MOVIE_W*DJ_MOVIE_H,movie7.format==0x25);
+    if(restore){
+        VkTex texture={0};texture.width=DJ_MOVIE_W;texture.height=DJ_MOVIE_H;
+        texture.img=movie7.image;
+        upload_level_impl123(&texture,0,movie7.at);
+    }
+}
+static void movie_capture7(VkTex *t,VkDeviceSize at){
+    if(t->width!=DJ_MOVIE_W || t->height!=DJ_MOVIE_H || !t->sys ||
+       t->pitch<DJ_MOVIE_W*2 || (t->format!=0x24 && t->format!=0x25))return;
+    if(!dj_movie_note()){movie7.last_ms=0;movie7.ready=0;return;}
+    uint64_t now=GetTickCount64();
+    unsigned next=movie7.slot^1;
+    for(unsigned y=0;y<DJ_MOVIE_H;y++)
+        memcpy(movie7.pixels[next]+y*DJ_MOVIE_W*2,t->sys+(size_t)y*t->pitch,DJ_MOVIE_W*2);
+    movie7.ready=poses.enabled && movie7.last_ms && movie7.frame+1==vk.frame && movie7.format==(unsigned)t->format &&
+        now-movie7.last_ms<=65 && dj_same_shot(movie7.pixels[next],movie7.pixels[movie7.slot],t->format==0x25);
+    movie7.bound=0;movie7.frame=vk.frame;movie7.slot=next;movie7.at=at;
+    movie7.last_ms=now;movie7.image=t->img;movie7.format=(unsigned)t->format;
+}
+#endif
 static int upload_level(VkTex *t, UINT level, VkDeviceSize at)
 {
     unsigned token=dj_trace(DJ_TEXTURE);
@@ -1972,8 +2021,17 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *s, UINT lvl)
     if (bytes > vk.stage.size)
         return D3DERR_INVALIDCALL;
     at = ring_take(&vk.stage, bytes, 4);
-    if (!convert_level(t, lvl, vk.stage.map + at))
+    uint8_t *converted=vk.stage.map+at;
+#if defined(__ANDROID__)
+    if(!lvl && t->width==DJ_MOVIE_W && t->height==DJ_MOVIE_H &&
+       (t->format==0x24 || t->format==0x25) && t->sys && t->pitch>=DJ_MOVIE_W*2){
+        movie7.ready=0;
+        if(poses.enabled)converted=(uint8_t*)movie7.original;
+    }
+#endif
+    if (!convert_level(t, lvl, converted))
         return D3DERR_INVALIDCALL;
+    if(converted!=vk.stage.map+at)memcpy(vk.stage.map+at,converted,(size_t)bytes);
     if (!t->img || t->used_frame == vk.frame) {
         retire(t->img, t->mem, t->view);
         t->img = VK_NULL_HANDLE;
@@ -1999,6 +2057,9 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *s, UINT lvl)
     } else {
         upload_level(t, lvl, at);
     }
+#if defined(__ANDROID__)
+    if(!lvl)movie_capture7(t,at);
+#endif
     t->have |= 1u << lvl;
     return D3D_OK;
 }
@@ -2368,6 +2429,9 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         if (t && t->img) {
             views[i] = t->view;
             t->used_frame = vk.frame;
+#if defined(__ANDROID__)
+            if(movie7.frame==vk.frame && movie7.image==t->img)movie7.bound=1;
+#endif
         } else {
             views[i] = vk.dummy_view;
         }
@@ -3561,6 +3625,12 @@ acquire_pose:
         pi.pSwapchains = &vk.swap;
         pi.pImageIndices = &image;
         LARGE_INTEGER qa, qb;
+#if defined(__ANDROID__)
+        if(midpoint){
+            extern void dj_wait_midpoint7(void);
+            dj_wait_midpoint7();
+        }
+#endif
         QueryPerformanceCounter(&qa);
         r = vkQueuePresentKHR(vk.queue, &pi);
         QueryPerformanceCounter(&qb);

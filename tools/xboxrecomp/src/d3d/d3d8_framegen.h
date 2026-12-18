@@ -93,7 +93,7 @@ static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset
     h->moving+=e->changed;
 }
 static inline int fg_history_ready(const FgHistory *h)
-{ return !h->failed && h->current_n && h->moving && h->paired*4>=h->current_n*3; }
+{ return !h->failed && h->current_n && h->moving && h->found*4>=h->current_n*3 && h->paired*3>=h->current_n; }
 static inline void fg_history_write(const FgHistory *h, unsigned char *ubo, size_t size, int blend)
 {
     for(unsigned n=0;n<h->current_n;++n) {

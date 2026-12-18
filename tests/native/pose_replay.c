@@ -44,6 +44,11 @@ static int pose_snapshot(unsigned bits,int restore){
  if(restore)restored_mask=bits;else saved_mask=bits;
  return !bits||transfer_ok;
 }
+#include "d3d8_video_mix.h"
+static int movie,ready,writes;
+int dj_movie_only7(void){return movie;}
+static int movie_ready7(void){return ready;}
+static void movie_write7(int restore){writes+=restore?2:1;}
 #include "d3d8_pose_replay.h"
 static float c[FG_FLOATS];
 static void record(float x,int shader){
@@ -105,5 +110,24 @@ int main(void){
  fg_history_record(&h,13*2048u,16,c);assert(h.paired==32);
  fg_history_finish(&h,0);
  fg_history_record(&h,0,16,c);assert(!h.paired);
- fg_history_free(&h);return 0;
+ fg_history_free(&h);
+ assert(fg_history_alloc(&h));
+ for(unsigned i=0;i<4;i++){c[0]=0;fg_history_record(&h,i,16+i*3072,c);}
+ fg_history_finish(&h,1);
+ for(unsigned i=0;i<4;i++){c[0]=i<2?1:99;fg_history_record(&h,i,16+i*3072,c);}
+ assert(h.paired==2 && fg_history_ready(&h));
+ memset(memory,0,sizeof memory);fg_history_write(&h,memory,sizeof memory,1);
+ float unsafe;memcpy(&unsafe,memory+16+2*3072,4);assert(unsafe==0 && value()==.5f);
+ fg_history_free(&h);
+ static uint8_t a[DJ_MOVIE_BYTES],b[DJ_MOVIE_BYTES];
+ assert(!dj_same_shot(a,b,0));memset(a,20,sizeof a);assert(dj_same_shot(a,b,0));
+ memset(a,220,sizeof a);assert(!dj_same_shot(a,b,1));
+ uint8_t dark[]={16,128,16,128},light[]={235,128,235,128},uyvy[]={128,16,128,235};
+ uint32_t pixels[2];
+ dj_video_row(uyvy,NULL,pixels,2,1);assert(pixels[0]==0xff000000u && pixels[1]==0xffffffffu);
+ dj_video_row(dark,light,pixels,2,0);assert(pixels[0]==0xff7f7f7fu && pixels[0]==pixels[1]);
+ pose_reset();movie=1;transfer_ok=1;record(1,1);assert(!pose_prepare(0));
+ record(1,1);assert(!pose_prepare(0)&&dj_pose_reason()==15);
+ ready=1;record(1,1);assert(pose_prepare(0)&&writes==1);assert(pose_replay()&&writes==3);
+ pose_reset();return 0;
 }

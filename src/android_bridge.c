@@ -217,11 +217,24 @@ extern int netplay_active(void);
 static _Atomic int pose_enabled, pose_millihz, pose_blocked, pose_output, pose_source;
 static _Atomic uint64_t pose_last_present;
 void dj_pose_enable(int on) { atomic_store(&pose_enabled,on); }
+static _Atomic uint64_t movie_stamp7;
+static int movie_active7(void){
+    uint64_t stamp=atomic_load(&movie_stamp7),now=input_now_ns();
+    return stamp && now>=stamp && now-stamp<100000000ull;
+}
+int dj_movie_note(void){
+    if(!atomic_load(&pose_enabled)||atomic_load(&pose_blocked)||netplay_active()||
+       defjam_android_combat_active()||pc_ui_overlay_open())return 0;
+    atomic_store(&movie_stamp7,input_now_ns());
+    return 1;
+}
+int dj_movie_only7(void){return !defjam_android_combat_active();}
 static int pose_requested(void) {
     return atomic_load(&pose_enabled) && !atomic_load(&pose_blocked)
-        && defjam_android_combat_active() && !netplay_active();
+        && (defjam_android_combat_active() || movie_active7()) && !netplay_active();
 }
 static int pose_target(void) {
+    if(dj_movie_only7() && movie_active7())return 60;
     int limit=atomic_load(&s_frame_limit);
     int cap=limit<0?defjam_sched_limit(1):defjam_sched_apply_limit138(limit,1);
     /* Original keeps its existing guest timing. Request a suitable display
@@ -240,6 +253,17 @@ int dj_pose_allowed(void) {
     int hz=pose_target();
     return hz && atomic_load(&pose_millihz)>=hz*1000-1000;
 }
+/* Only spend slack before an early midpoint. The existing source limiter
+ * remains responsible for original frames and simulation timing. */
+void dj_wait_midpoint7(void) {
+    uint64_t last=atomic_load(&pose_last_present),now=input_now_ns();
+    int hz=pose_target();
+    if(!last || now<=last || !hz)return;
+    uint64_t due=last+1000000000ull/(unsigned)hz;
+    if(now>=due)return;
+    struct timespec t={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
+    clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,NULL);
+}
 void dj_pose_present(int middle) {
     static uint64_t start;
     static unsigned frames,extra;
@@ -253,7 +277,7 @@ void dj_pose_present(int middle) {
     ++frames;extra+=middle!=0;
     if(now-start>=400000000ull){
         atomic_store(&pose_source,(int)((frames-extra)*1000000000000ull/(now-start)));
-        atomic_store(&pose_output,extra?(int)(frames*1000000000000ull/(now-start)):0);
+        atomic_store(&pose_output,(int)(frames*1000000000000ull/(now-start)));
         frames=extra=0;start=now;
     }
 }
@@ -272,7 +296,7 @@ Java_org_defjamffny_android_DefJamActivity_nativeFrameStats(JNIEnv *env,jclass c
     uint64_t last=atomic_load(&pose_last_present),now=input_now_ns();
     if(last && now>=last && now-last<1000000000ull){
         if(values[0]<=0 || atomic_load(&pose_output)>0)values[0]=atomic_load(&pose_source)/1000.f;
-        if(pose_requested())values[8]=atomic_load(&pose_output)/1000.f;
+        if(atomic_load(&pose_enabled))values[8]=atomic_load(&pose_output)/1000.f;
     }
     if(atomic_load(&pose_enabled)){
         extern int dj_pose_reason(void);

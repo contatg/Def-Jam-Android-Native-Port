@@ -2,6 +2,7 @@
  * Replay is only valid in the same frame slot, before pool/resource recycling. */
 #include "d3d8_framegen.h"
 extern int dj_pose_allowed(void);
+extern int dj_movie_only7(void);
 extern void dj_pose_present(int middle);
 typedef struct {
     VkPipeline pipeline;
@@ -88,7 +89,8 @@ static int pose_prepare(int overlayActive) {
     else if(!dj_pose_allowed() || s_surface_lost || overlayActive)reason=1;
     else if(s_vk_wide_rings)reason=6;
     else if(s_upscale144 || s_filter144 || s_spatial34 || getenv("RECOMP_WINDOW_SHOT"))reason=9;
-    else if(!fg_history_ready(&poses.history))reason=poses.history.failed?6:!poses.history.current_n?10:!poses.history.moving?11:12;
+    else if(dj_movie_only7() && (!movie_ready7() || !poses.n))reason=15;
+    else if(!(movie_ready7() && poses.n) && !fg_history_ready(&poses.history))reason=poses.history.failed?6:!poses.history.current_n?10:!poses.history.moving?11:12;
     if(!reason && !pose_snapshot(poses.preserve,0))reason=13;
     if(poses.enabled){
         static ULONGLONG report;
@@ -97,14 +99,15 @@ static int pose_prepare(int overlayActive) {
         entries+=poses.history.current_n;found+=poses.history.found;
         safe+=poses.history.paired;moving+=poses.history.moving;
         if(now-report>=2000){
-            fprintf(stderr,"[POSE6] frames=%u prepared=%u entries=%u keys=%u safe=%u moving=%u last_reason=%d\n",
+            fprintf(stderr,"[POSE7] frames=%u prepared=%u entries=%u keys=%u safe=%u moving=%u last_reason=%d\n",
                     frames,prepared,entries,found,safe,moving,reason);
             frames=prepared=entries=found=safe=moving=0;report=now;
         }
     }
     atomic_store_explicit(&replay_reason,reason,memory_order_relaxed);
     if(reason)return 0;
-    fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
+    if(movie_ready7())movie_write7(0);
+    else fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
     return 1;
 }
 /* The midpoint fence has completed. No descriptor reset, ring advance or
@@ -112,11 +115,12 @@ static int pose_prepare(int overlayActive) {
 static int pose_replay(void) {
     VkCommandBufferBeginInfo info={ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     info.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,0);
+    if(!movie_ready7())fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,0);
     if(vkResetCommandPool(vk.dev,vk.pool,0)!=VK_SUCCESS ||
        vkBeginCommandBuffer(vk.cmd,&info)!=VK_SUCCESS ||
        vkBeginCommandBuffer(vk.cmd_up,&info)!=VK_SUCCESS)return 0;
     vk.frame_open=1;
+    if(movie_ready7())movie_write7(1);
     if(!pose_snapshot(poses.preserve,1))return 0;
     pass_begin();
     const PoseDraw *last=NULL;
