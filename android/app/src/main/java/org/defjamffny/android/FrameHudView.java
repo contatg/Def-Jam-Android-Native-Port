@@ -36,7 +36,9 @@ final class FrameHudView extends View {
                 UiText.tr("scene","cena","escena");
             if(state==4)switch((int)values[7]){
                 case 6: status="buffer";break;
-                case 7: status="clear";break;
+                case 7: status="capture";break;
+                case 13: status="GPU copy";break;
+                case 14: status="scissor";break;
                 case 8: status=">65 ms";break;
                 case 9: status=UiText.tr("filter","filtro","filtro");break;
                 case 10: status=UiText.tr("no pose","sem pose","sin pose");break;

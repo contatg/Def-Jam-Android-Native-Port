@@ -974,13 +974,19 @@ int pgraph_d3d11_set_texture_ready(uint32_t guest_addr, const void *data,
         return 0;
     }
 
-    for (i = 0; i < s_ready_tex_count; i++) {
-        if (s_ready_tex[i].addr == guest_addr
-                && s_ready_tex[i].format == nv2a_format
-                && s_ready_tex[i].width == width
-                && s_ready_tex[i].height == height) {
-            tex = s_ready_tex[i].tex;
-            s_ready_tex[i].used_ms = GetTickCount64();
+    /* Non-owning slot hints, validated on every hit including after eviction.
+     * Keep signature checks and the original replacement policy intact. */
+    static uint16_t hints[512][2];
+    uint32_t mix=(uint32_t)guest_addr*2654435761u ^ (uint32_t)nv2a_format*0x85ebca6bu
+                 ^ (uint32_t)width*65537u ^ (uint32_t)height;
+    unsigned bucket=(mix^(mix>>16)^(mix>>9))&511u;
+    for(int probe=0;probe<s_ready_tex_count+2;probe++){
+        i=probe<2?(int)hints[bucket][probe]-1:probe-2;
+        if(i<0 || i>=s_ready_tex_count)continue;
+        if(s_ready_tex[i].addr==guest_addr && s_ready_tex[i].format==nv2a_format &&
+           s_ready_tex[i].width==width && s_ready_tex[i].height==height){
+            tex=s_ready_tex[i].tex;
+            if(probe!=0){hints[bucket][1]=hints[bucket][0];hints[bucket][0]=(uint16_t)(i+1);}
             break;
         }
     }
@@ -990,6 +996,7 @@ int pgraph_d3d11_set_texture_ready(uint32_t guest_addr, const void *data,
          * nothing new to say about it (a palettised texture, keyed by its
          * palette): bind what was uploaded without reading anything. */
         ULONGLONG now = GetTickCount64();
+        s_ready_tex[i].used_ms=now;
         if (data && (s_ready_tex_force || now - s_ready_tex[i].checked_ms >= 8)) {
             uint64_t sig;
             s_ready_tex[i].checked_ms = now;
@@ -1075,6 +1082,7 @@ int pgraph_d3d11_set_texture_ready(uint32_t guest_addr, const void *data,
         s_ready_tex[slot].width  = width;
         s_ready_tex[slot].height = height;
         s_ready_tex[slot].tex    = tex;
+        hints[bucket][1]=hints[bucket][0];hints[bucket][0]=(uint16_t)(slot+1);
         s_ready_tex[slot].sig    = ready_tex_sig(data, bytes);
         s_ready_tex[slot].checked_ms = GetTickCount64();
         s_ready_tex[slot].used_ms = s_ready_tex[slot].checked_ms;

@@ -43,7 +43,7 @@ std::string value145(int id){
  if(id==STORY_SUBTITLES)return v==1?word("All scenes","Todas as cenas","Todas las escenas"):v==2?word("Original","Original","Original"):word("Automatic","Automático","Automático");
  if(id==SCALE){snprintf(b,sizeof b,v==2160?"2160p / 4K":"%dp",v);return b;}
  if(id==FPS){if(v==-1)return word("Auto 30 / 60","Auto 30 / 60","Auto 30 / 60");if(!v)return word("Original","Original","Original");snprintf(b,sizeof b,"%d FPS",v);return b;}
- if(id==MATRIX_REPLAY)return v?"2x (30/60 base)":word("Off","Desligado","Desactivado");
+ if(id==MATRIX_REPLAY)return v?"2x (Auto)":word("Off","Desligado","Desactivado");
  if(id==ASPECT){const char *a[]={"4:3","Stretch","Automatic widescreen","16:9","","21:9"};if(v==1)return word("Stretch","Esticada","Estirada");if(v==2)return word("Automatic widescreen","Widescreen automático","Panorámico automático");return a[v];}
  if(id==BILINEAR)v=!v;
  if(id==ANISO){if(v==1)return word("Original","Original","Original");snprintf(b,sizeof b,"%dx",v);return b;}
@@ -55,7 +55,7 @@ std::string value145(int id){
 }
 const char *help145(int id){
  using namespace graphics145;
- if(id==MATRIX_REPLAY)return word("Experimental: offline 30 to 60 or 60 to 120, compatible scene and display.","Experimental: offline 30 a 60 ou 60 a 120, cena e tela compatíveis.","Experimental: sin conexión 30 a 60 o 60 a 120, escena y pantalla compatibles.");
+ if(id==MATRIX_REPLAY)return word("Offline fights. Original, 30 or 60 FPS. Requires compatible scene and display.","Lutas offline. Original, 30 ou 60 FPS. Exige cena e tela compatíveis.","Combates sin conexión. Original, 30 o 60 FPS. Requiere escena y pantalla compatibles.");
  if(id==SPATIAL)return word("Disable FSR1 first.","Desative o FSR1 primeiro.","Desactiva FSR1 primero.");
  if(id==PRESET)return word("Performance keeps resolution and disables costly image effects. Existing automatic 30/60 pacing is retained.","Desempenho mantém a resolução e desliga efeitos de imagem caros. Mantém o ritmo automático 30/60.","Rendimiento conserva la resolución y desactiva efectos de imagen costosos. Mantiene el ritmo automático 30/60.");
  if(id==SCALE)return word("Higher resolution costs more GPU time. * Restart the game to apply.","Resolução maior exige mais GPU. * Reinicie o jogo para aplicar.","Una resolución mayor exige más GPU. * Reinicia el juego para aplicar.");

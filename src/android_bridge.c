@@ -224,6 +224,15 @@ static int pose_requested(void) {
 static int pose_target(void) {
     int limit=atomic_load(&s_frame_limit);
     int cap=limit<0?defjam_sched_limit(1):defjam_sched_apply_limit138(limit,1);
+    /* Original keeps its existing guest timing. Request a suitable display
+     * rate using accepted source frames, never the doubled output. */
+    if(!cap){
+        static _Atomic int target=60;
+        int source=atomic_load(&pose_source);
+        if(source>32000)atomic_store(&target,120);
+        else if(source<29000)atomic_store(&target,60);
+        return atomic_load(&target);
+    }
     return cap==30?60:cap==60?120:0;
 }
 int dj_pose_allowed(void) {
@@ -262,7 +271,7 @@ Java_org_defjamffny_android_DefJamActivity_nativeFrameStats(JNIEnv *env,jclass c
     (void)cls;float values[10]={0};defjam_monitor_hud(values);
     uint64_t last=atomic_load(&pose_last_present),now=input_now_ns();
     if(last && now>=last && now-last<1000000000ull){
-        if(values[0]<=0)values[0]=atomic_load(&pose_source)/1000.f;
+        if(values[0]<=0 || atomic_load(&pose_output)>0)values[0]=atomic_load(&pose_source)/1000.f;
         if(pose_requested())values[8]=atomic_load(&pose_output)/1000.f;
     }
     if(atomic_load(&pose_enabled)){

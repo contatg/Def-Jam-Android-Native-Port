@@ -518,6 +518,7 @@ static struct {
     /* Device state as the translator set it. */
     DWORD  rs[MAX_RS];
     DWORD  tss[STAGES][32];
+    VkSampler stage_sampler[STAGES];
     VkTex *tex[STAGES];
     uint32_t scissor[4];            /* x, y, w, h in title pixels; w 0 = none */
     float  blend_color[4];
@@ -913,6 +914,7 @@ static void pass_end(void)
  * Copies, overflow and other CPU consumers retain a synchronous path. */
 #if defined(__ANDROID__)
 static int s_surface_lost;
+#include "d3d8_pose_snapshot.h"
 #include "d3d8_pose_replay.h"
 #endif
 static VkResult frame_submit_commands(VkSemaphore wait, VkSemaphore signal, int synchronous)
@@ -2369,7 +2371,9 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         } else {
             views[i] = vk.dummy_view;
         }
-        samplers[i] = sampler_get(vk.tss[i][13], vk.tss[i][14], vk.tss[i][16], vk.tss[i][17], vk.tss[i][18]);
+        if(!vk.stage_sampler[i])
+            vk.stage_sampler[i]=sampler_get(vk.tss[i][13],vk.tss[i][14],vk.tss[i][16],vk.tss[i][17],vk.tss[i][18]);
+        samplers[i]=vk.stage_sampler[i];
         if (views[i] != vk.set_views[i] || samplers[i] != vk.set_samplers[i])
             same = 0;
     }
@@ -3692,8 +3696,11 @@ static HRESULT __stdcall dev_SetTextureStageState(IDirect3DDevice8 *s, DWORD sta
                                                   D3DTEXTURESTAGESTATETYPE type, DWORD v)
 {
     (void)s;
-    if (stage < STAGES && (DWORD)type < 32)
+    if (stage < STAGES && (DWORD)type < 32 && vk.tss[stage][(DWORD)type]!=v) {
         vk.tss[stage][(DWORD)type] = v;
+        if(type==13 || type==14 || (type>=16 && type<=18))
+            vk.stage_sampler[stage]=VK_NULL_HANDLE;
+    }
     return D3D_OK;
 }
 static HRESULT __stdcall dev_GetTextureStageState(IDirect3DDevice8 *s, DWORD stage,
@@ -4443,11 +4450,19 @@ static int resources_make(void)
             return 0;
     }
 
+    VkImageUsageFlags depthUsage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+#if defined(__ANDROID__)
+    VkImageFormatProperties poseFormat;
+    poseDepthTransfer=vkGetPhysicalDeviceImageFormatProperties(vk.phys,vk.depth_fmt,
+        VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,depthUsage|POSE_TRANSFER,0,&poseFormat)==VK_SUCCESS
+        && poseFormat.maxExtent.width>=vk.tw && poseFormat.maxExtent.height>=vk.th;
+    if(poseDepthTransfer)depthUsage|=POSE_TRANSFER;
+#endif
     if (!image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                     | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT, &vk.color, &vk.color_mem, &vk.color_view)
-            || !image_make(vk.tw, vk.th, vk.depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            || !image_make(vk.tw, vk.th, vk.depth_fmt, depthUsage,
                            daspect, &vk.depth, &vk.depth_mem, &vk.depth_view)
             || !image_make(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,

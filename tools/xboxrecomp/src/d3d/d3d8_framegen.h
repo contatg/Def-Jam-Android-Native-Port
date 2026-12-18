@@ -16,6 +16,7 @@ typedef struct {
     uint32_t offset;
     int paired, changed;
     unsigned match;
+    uint64_t changed_blocks;
     float constants[FG_FLOATS];
 } FgEntry;
 typedef struct {
@@ -58,9 +59,17 @@ static inline void fg_history_record(FgHistory *h, uint64_t key, uint32_t offset
     if(!memcmp(e->constants,p->constants,sizeof e->constants)){
         e->paired=1;++h->paired;return;
     }
-    for(unsigned i=0;i<FG_FLOATS;++i) {
-        float a=p->constants[i], b=values[i];
-        if(!isfinite(a)||!isfinite(b) || fabsf(b-a)>1.0f+0.25f*fmaxf(fabsf(a),fabsf(b))) return;
+    /* One bit per 64-byte block. Only changed registers need validation,
+     * midpoint writes and restoration. Never read back mapped GPU memory. */
+    e->changed_blocks=0;
+    for(unsigned block=0;block<FG_FLOATS/16;++block){
+        unsigned at=block*16;
+        if(!memcmp(p->constants+at,values+at,16*sizeof(float)))continue;
+        for(unsigned i=at;i<at+16;++i){
+            float a=p->constants[i], b=values[i];
+            if(!isfinite(a)||!isfinite(b) || fabsf(b-a)>1.0f+0.25f*fmaxf(fabsf(a),fabsf(b))) return;
+        }
+        e->changed_blocks|=UINT64_C(1)<<block;
     }
     e->paired=1; ++h->paired;
     e->changed=1;
@@ -76,10 +85,13 @@ static inline void fg_history_write(const FgHistory *h, unsigned char *ubo, size
         if(!e->paired || !e->changed)continue;
         if(e->offset>size || sizeof e->constants>size-e->offset) continue;
         dst=(float *)(ubo+e->offset);
-        if(blend) {
-            const float *p=h->previous[e->match].constants;
-            for(unsigned i=0;i<FG_FLOATS;++i)dst[i]=0.5f*p[i]+0.5f*e->constants[i];
-        } else memcpy(dst,e->constants,sizeof e->constants);
+        const float *p=h->previous[e->match].constants;
+        for(uint64_t bits=e->changed_blocks;bits;bits&=bits-1){
+            unsigned at=(unsigned)__builtin_ctzll(bits)*16;
+            if(blend){
+                for(unsigned i=at;i<at+16;++i)dst[i]=0.5f*p[i]+0.5f*e->constants[i];
+            }else memcpy(dst+at,e->constants+at,16*sizeof(float));
+        }
     }
 }
 static inline void fg_history_finish(FgHistory *h, int valid)

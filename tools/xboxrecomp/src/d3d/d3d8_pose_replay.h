@@ -16,7 +16,8 @@ typedef struct {
 static struct {
     FgHistory history;
     PoseDraw draws[2048];
-    unsigned n, cleared;
+    unsigned n, cleared, preserve;
+    int reject;
     int enabled, interrupted;
     ULONGLONG previous_ms;
 } poses;
@@ -27,7 +28,7 @@ static void pose_reset(void) {
     poses.previous_ms=0;
 }
 static void pose_begin(void) {
-    poses.n=poses.cleared=0;
+    poses.n=poses.cleared=poses.preserve=0;poses.reject=0;
     poses.enabled=!poses.interrupted && dj_pose_allowed() && fg_history_alloc(&poses.history);
     fg_history_begin(&poses.history);
     if(!poses.enabled) poses.history.previous_n=0;
@@ -35,7 +36,7 @@ static void pose_begin(void) {
 static PoseDraw *pose_slot(void) {
     if(!poses.enabled)return NULL;
     if(poses.n>=sizeof poses.draws/sizeof *poses.draws) {
-        poses.enabled=0;
+        poses.enabled=0;poses.reject=6;
         return NULL;
     }
     return &poses.draws[poses.n++];
@@ -53,10 +54,10 @@ static void pose_capture(unsigned kind,VkDeviceSize vertex,VkDeviceSize index,
     if(!d)return;
     unsigned required=VK_IMAGE_ASPECT_COLOR_BIT;
     if(vk.rs[D3DRS_ZENABLE])required|=VK_IMAGE_ASPECT_DEPTH_BIT;
-    if((poses.cleared&required)!=required || !vk.emitted_scissor_valid ||
-       (vk.rs[D3DRS_STENCILENABLE] && !(poses.cleared&VK_IMAGE_ASPECT_STENCIL_BIT))) {
-        poses.enabled=0;return;
-    }
+    if(vk.rs[D3DRS_STENCILENABLE])required|=VK_IMAGE_ASPECT_STENCIL_BIT;
+    if(!vk.emitted_scissor_valid){poses.enabled=0;poses.reject=14;return;}
+    /* A later clear cannot undo an earlier draw's dependency on the old contents. */
+    poses.preserve|=required&~poses.cleared;
     d->kind=kind;d->vertex=vertex;d->index=index;d->count=count;
     d->pipeline=vk.bound_pipe;d->descriptors=vk.bound_set;
     d->scissor=vk.emitted_scissor;
@@ -81,12 +82,13 @@ static int pose_prepare(int overlayActive) {
     int continuous=poses.previous_ms && now-poses.previous_ms<=65;
     poses.previous_ms=now;
     int reason=0;
-    if(!poses.enabled)reason=poses.interrupted?6:7;
+    if(!poses.enabled)reason=poses.interrupted?6:poses.reject?poses.reject:7;
     else if(!continuous)reason=8;
     else if(!dj_pose_allowed() || s_surface_lost || overlayActive)reason=1;
     else if(s_vk_wide_rings)reason=6;
     else if(s_upscale144 || s_filter144 || s_spatial34 || getenv("RECOMP_WINDOW_SHOT"))reason=9;
     else if(!fg_history_ready(&poses.history))reason=poses.history.failed?6:!poses.history.current_n?10:!poses.history.moving?11:12;
+    if(!reason && !pose_snapshot(poses.preserve,0))reason=13;
     atomic_store_explicit(&replay_reason,reason,memory_order_relaxed);
     if(reason)return 0;
     fg_history_write(&poses.history,vk.ubo.map,vk.ubo.size,1);
@@ -102,6 +104,7 @@ static int pose_replay(void) {
        vkBeginCommandBuffer(vk.cmd,&info)!=VK_SUCCESS ||
        vkBeginCommandBuffer(vk.cmd_up,&info)!=VK_SUCCESS)return 0;
     vk.frame_open=1;
+    if(!pose_snapshot(poses.preserve,1))return 0;
     pass_begin();
     const PoseDraw *last=NULL;
     int indexBound=0;

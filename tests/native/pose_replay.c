@@ -38,6 +38,12 @@ int dj_pose_allowed(void){return allowed;}
 #define vkCmdBindIndexBuffer(...) ((void)0)
 #define vkCmdDrawIndexed(...) (++draws)
 #define vkCmdDraw(...) (++draws)
+static unsigned saved_mask,restored_mask;
+static int transfer_ok=1;
+static int pose_snapshot(unsigned bits,int restore){
+ if(restore)restored_mask=bits;else saved_mask=bits;
+ return !bits||transfer_ok;
+}
 #include "d3d8_pose_replay.h"
 static float c[FG_FLOATS];
 static void record(float x,int shader){
@@ -62,6 +68,23 @@ int main(void){
  record(1.2f,1);allowed=0;assert(!pose_prepare(0));
  allowed=1;record(1.2f,1);clock_ms+=100;assert(!pose_prepare(0));assert(dj_pose_reason()==8);
  poses.interrupted=1;record(1.2f,1);assert(!pose_prepare(0));
+ pose_reset();
+ /* A loaded color buffer plus depth and stencil must survive both passes. */
+ vk.rs[D3DRS_ZENABLE]=vk.rs[D3DRS_STENCILENABLE]=1;
+ for(int i=0;i<3;i++){
+   clock_ms+=48;pose_begin();
+   c[0]=(float)i;c[767]=(float)i;memcpy(memory+16,c,sizeof c);
+   pose_capture(1,0,0,3,7,3,c);
+   assert(poses.preserve==7);
+   if(i==0)assert(!pose_prepare(0));
+   if(i==1){
+     assert(pose_prepare(0)&&saved_mask==7&&value()==.5f);
+     float last;memcpy(&last,memory+16+767*4,4);assert(last==.5f);
+     assert(pose_replay()&&restored_mask==7&&value()==1);
+   }
+   if(i==2){transfer_ok=0;assert(!pose_prepare(0)&&dj_pose_reason()==13&&value()==2);}
+   fg_history_finish(&poses.history,1);
+ }
  pose_reset();
  FgHistory h={0};assert(fg_history_alloc(&h));
  for(unsigned i=0;i<5;i++){c[0]=(float)i;fg_history_record(&h,i,16+i*3072,c);}
